@@ -21,6 +21,15 @@ COMMANDS = [
     {"command": "config", "description": "Control panel: settings, scheduled jobs, MCP servers, plugins, skills, usage"},
     {"command": "help", "description": "What you can send me, the commands, what I can do with your MCPs"},
 ]
+
+
+def menu():
+    """The command menu of a paired person's chat: the core's commands, then the add-ins' (menu_commands)."""
+    added = [entry for entries in addons.call("menu_commands") for entry in entries or []]
+    known = {entry["command"] for entry in COMMANDS}
+    return COMMANDS + [entry for entry in added if entry.get("command") not in known]
+
+
 # What reaches the assistant from Telegram (router/inbound.py); add-ins add what they bring, and
 # what their own apps take (help_info).
 CAN_SEND = {
@@ -66,7 +75,7 @@ def help_text(user):
     ways to reach the bot they have, and the commands. Their MCP servers come next."""
     app = user.reply_to.app
     commands = "\n".join(f"`/{c['command']}` — {EXAMPLE_RE.sub(lambda m: f'`{m[0]}`', c['description'])}"
-                         for c in COMMANDS)
+                         for c in menu())
     parts = [can_send(app, user), other_ways(user, app), "Commands:\n" + commands, "What I can do with your MCP servers "
              + ("comes next." if user.idle() else "comes once I finish what I'm doing.")]
     return "\n\n".join(part for part in parts if part)

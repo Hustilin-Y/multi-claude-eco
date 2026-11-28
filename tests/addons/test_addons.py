@@ -103,3 +103,14 @@ def test_the_core_never_imports_an_add_in():
     importing = re.compile(r"(from multiclaude\.addons(\.\w+)? import|import multiclaude\.addons\.)")
     core = [p for p in (REPO / "lib" / "multiclaude").rglob("*.py") if "addons" not in p.parts]
     assert [str(p) for p in core if importing.search(p.read_text())] == []
+
+
+def test_menu_commands_come_after_the_cores_and_never_replace_one(addons, turn_on, monkeypatch):
+    from multiclaude.router import about
+    fake_modules(addons, turn_on, monkeypatch, locations={"menu_commands": lambda: [
+        {"command": "where", "description": "Where I am"}, {"command": "help", "description": "Not the core's"}]},
+        skill_notes={"menu_commands": lambda: None})
+
+    menu = about.menu()
+    assert menu[:len(about.COMMANDS)] == about.COMMANDS
+    assert menu[len(about.COMMANDS):] == [{"command": "where", "description": "Where I am"}]

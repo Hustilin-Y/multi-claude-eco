@@ -42,7 +42,7 @@ DOWNLOAD_TIMEOUT = 60
 # edited messages carry a live location's updates (the locations add-in).
 ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "message_reaction"]
 COMMAND_RE = re.compile(r"/(start|help|status)(?:@(\w+))?(?:\s|$)")
-# The menu of a private chat nobody is paired in; a paired person's chat has the router's (about.COMMANDS).
+# The menu of a private chat nobody is paired in; a paired person's chat has the router's (about.menu()).
 STRANGER_COMMANDS = [{"command": "start", "description": "Welcome and setup guide"},
                      {"command": "help", "description": "What this bot can do"},
                      {"command": "status", "description": "Check your pairing status"}]

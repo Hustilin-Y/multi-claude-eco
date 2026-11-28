@@ -83,6 +83,7 @@ An add-in is a feature that is in the repo but on only while the owner lists it 
   - `relay_envelopes`: the relay envelope types the add-in takes.
   - `after_wipe`: `/clear` or `/restart` emptied the person's Telegram chat; empty the add-in's own chats too.
   - `telegram_message`, `telegram_edited_message`: a Telegram message of a kind the core passes on nothing for, and a paired person's edited message, when the router polls Telegram itself.
+  - `menu_commands`: entries the add-in adds to the bot's command menu and to `/help`, after the core's; one that has a core command's name is left out.
   - `tg_commands`: commands the add-in adds to `tg`.
   - `on_tick`: every pass of the router's loop, twice a second.
   - `question_tapped`: a tap on a kept question of a kind the core doesn't answer itself (`questions.CORE_KINDS`: checklists, the Cancel under a waiting `/clear` and approvals; a kind the core starts keeping must go there, or its taps go to the add-ins). A tap on such a question that no add-in that's on takes only has its buttons taken off: it never reaches an assistant, so an add-in's buttons left behind when it's turned off can't either.
