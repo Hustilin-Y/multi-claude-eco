@@ -472,8 +472,9 @@ cmd_job() {
   # Jobs run in the user's workspace (their CLAUDE.md and memory). They must not
   # load the Telegram plugin: a second copy would take over the live bot, and a
   # failed one makes Claude skip the plugin at the next start. The prompt goes in
-  # on stdin, so one starting with "-" isn't taken for an option.
-  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" \
+  # on stdin, so one starting with "-" isn't taken for an option. ASSISTANT_JOB tells tg's add-ins
+  # that what it sends is a job's, not the live conversation's (the chat add-in leaves it out).
+  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" ASSISTANT_JOB=1 \
              timeout "$JOB_TIMEOUT" claude -p --output-format json \
              --settings "$TELEGRAM_PLUGIN_OFF" \
              --permission-mode auto --permission-prompts none --no-session-persistence \
@@ -624,6 +625,7 @@ relay_deploy() {
     cd "$ROOT/relay" || exit 1
     CLOUDFLARE_API_TOKEN=$(jq -r .api_token "$cf"); export CLOUDFLARE_API_TOKEN
     export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host
+    relay_addon_files || exit 1
     npx --yes "$WRANGLER" deploy "${vars[@]}" || exit 1
     jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN || exit 1
     printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY || exit 1
@@ -632,6 +634,19 @@ relay_deploy() {
   update_json "$RELAY_SETTINGS" --arg u "wss://$host/queue" '.relay_url = $u'
   echo "The relay is live at https://$host."
   restart_router
+}
+
+# What the add-ins that are on serve on the Mini App's page (addons/<name>/relay-public/, such as a
+# chat tab's module), copied to relay/public/app/addons/<name>/ for the deploy to upload, before it
+# runs: an add-in's relay-deploy runs after it, too late for files. An add-in that's off has nothing
+# there. Everything there is public, so it holds no secrets or addresses.
+relay_addon_files() {
+  local served="$ROOT/relay/public/app/addons" name
+  rm -rf "$served"
+  for name in $(enabled_addons); do
+    [ -d "$ROOT/addons/$name/relay-public" ] || continue
+    mkdir -p "$served/$name" && cp -R "$ROOT/addons/$name/relay-public/." "$served/$name/" || return 1
+  done
 }
 
 # The key Telegram signs the control panel's init data with: HMAC-SHA256 of the bot token, keyed
