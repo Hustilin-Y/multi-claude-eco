@@ -44,6 +44,22 @@ def test_config_json_is_read_again_once_it_changes(addons, turn_on):
     assert addons.names() == ()
 
 
+def test_an_add_in_installed_beside_the_repos_own_is_known_by_its_folder_in_config_json_order(addons, turn_on):
+    from multiclaude import paths
+    for name in ("zz-private", "aa-private", "never-on"):
+        (paths.ROOT / "addons" / name).mkdir(parents=True)
+    turn_on("zz-private", "locations", "aa-private", "no-such-thing")
+    assert addons.names() == ("locations", "zz-private", "aa-private")
+    assert addons.installed_beside() == ["aa-private", "never-on", "zz-private"]
+    assert addons.active() == [addons._module("locations")]  # no code of their own: no hooks, nothing breaks
+
+
+def test_an_add_in_installed_beside_is_known_by_its_code_too(addons, turn_on, monkeypatch):
+    monkeypatch.setattr(addons, "_has_code", lambda name: name == "with-code")
+    turn_on("with-code", "locations", "nowhere")
+    assert addons.names() == ("locations", "with-code")
+
+
 def test_an_add_in_without_code_of_its_own_has_no_hooks_and_breaks_nothing(addons, turn_on, monkeypatch):
     monkeypatch.setattr(addons, "ALL", (*addons.ALL, "rules-only"))
     turn_on("rules-only", "locations")
