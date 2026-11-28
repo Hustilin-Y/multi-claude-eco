@@ -75,7 +75,7 @@ def test_a_message_from_the_mini_app_is_shown_in_the_dm_and_typed_into_the_assis
     assert item.body == "hello\nsecond line"
 
     monkeypatch.setattr(alice, "ready", lambda: True)
-    r.work.serve(alice, time.time())
+    r.work.serve(alice, time.time() + r.work.GATHER)
     pasted = [stdin for args, stdin in r.keystrokes if args[0] == "load-buffer"]
     typed = [args[-1] for args, _ in r.keystrokes if args[0] == "send-keys" and "-l" in args]
     assert pasted == [b"\nhello\nsecond line"]
