@@ -83,6 +83,7 @@ An add-in is a feature that is in the repo but on only while the owner lists it 
   - `relay_envelopes`: the relay envelope types the add-in takes.
   - `after_wipe`: `/clear` or `/restart` emptied the person's Telegram chat; empty the add-in's own chats too.
   - `telegram_message`, `telegram_edited_message`: a Telegram message of a kind the core passes on nothing for, and a paired person's edited message, when the router polls Telegram itself.
+  - `menu_commands`: entries the add-in adds to the bot's command menu and to `/help`, after the core's; one that has a core command's name is left out.
   - `tg_commands`: commands the add-in adds to `tg`.
   - `tg_sent`: `tg` sent, asked or edited a message, once Telegram took it (in tg's own process).
   - `on_tick`: every pass of the router's loop, twice a second.

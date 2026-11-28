@@ -93,7 +93,7 @@ class Desk:
             if not chat.lstrip("-").isdigit():
                 log(f"allowFrom has {chat!r}, which isn't a chat id; no command menu for it")
                 continue
-            telegram.api("setMyCommands", commands=about.COMMANDS, scope={"type": "chat", "chat_id": int(chat)})
+            telegram.api("setMyCommands", commands=about.menu(), scope={"type": "chat", "chat_id": int(chat)})
         log(f"routing for {', '.join(self.users) or 'nobody yet'}")
 
     def describe_bot(self):
