@@ -44,3 +44,27 @@ export function queueStub(kept) {
     }),
   };
 }
+
+/* An R2 bucket in memory: put, get (with body, httpMetadata, customMetadata and uploaded), and age(key, ms)
+ * to make an object look older. */
+export function fakeBucket() {
+  const objects = new Map();
+  const find = (key) => [...objects.keys()].find((k) => k === key || k.endsWith(`/${key}`));
+  return {
+    objects,
+    async put(key, body, { httpMetadata = {}, customMetadata = {} } = {}) {
+      const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+      objects.set(key, { bytes, httpMetadata, customMetadata, uploaded: new Date(Date.now()) });
+      return { key };
+    },
+    async get(key) {
+      const kept = objects.get(key);
+      if (!kept) return null;
+      return { ...kept, body: new Response(kept.bytes).body, size: kept.bytes.length };
+    },
+    age(key, ms) {
+      const kept = objects.get(find(key));
+      kept.uploaded = new Date(kept.uploaded.getTime() - ms);
+    },
+  };
+}

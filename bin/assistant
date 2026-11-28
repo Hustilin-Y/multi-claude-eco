@@ -626,9 +626,10 @@ relay_deploy() {
     CLOUDFLARE_API_TOKEN=$(jq -r .api_token "$cf"); export CLOUDFLARE_API_TOKEN
     export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host
     relay_addon_files || exit 1
-    npx --yes "$WRANGLER" deploy "${vars[@]}" || exit 1
-    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN || exit 1
-    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY || exit 1
+    run_addon_hooks relay-predeploy || exit 1  # what the deploy needs in place first (the chat's file bucket)
+    npx --yes "$WRANGLER" deploy --config wrangler.deploy.toml "${vars[@]}" || exit 1
+    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN --config wrangler.deploy.toml || exit 1
+    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY --config wrangler.deploy.toml || exit 1
     run_addon_hooks relay-deploy
   ) || die "deploying the relay failed"
   update_json "$RELAY_SETTINGS" --arg u "wss://$host/queue" '.relay_url = $u'
@@ -643,6 +644,14 @@ relay_deploy() {
 relay_addon_files() {
   local served="$ROOT/relay/public/app/addons" name
   rm -rf "$served"
+  # The Worker's config for this deploy: wrangler.toml plus each add-in's relay-wrangler.toml (a
+  # binding only that add-in needs, such as the chat's file bucket), so an add-in that's off binds nothing.
+  cp "$ROOT/relay/wrangler.toml" "$ROOT/relay/wrangler.deploy.toml" || return 1
+  for name in $(enabled_addons); do
+    [ -f "$ROOT/addons/$name/relay-wrangler.toml" ] || continue
+    printf '\n' >> "$ROOT/relay/wrangler.deploy.toml"
+    cat "$ROOT/addons/$name/relay-wrangler.toml" >> "$ROOT/relay/wrangler.deploy.toml" || return 1
+  done
   for name in $(enabled_addons); do
     [ -d "$ROOT/addons/$name/relay-public" ] || continue
     mkdir -p "$served/$name" && cp -R "$ROOT/addons/$name/relay-public/." "$served/$name/" || return 1

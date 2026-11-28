@@ -284,3 +284,38 @@ export function fileSize(bytes) {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+
+/* A tab's files (api.file): get(key) fetches /app/chat/files/<addon>/<key> once with the page's
+ * signature and gives a blob URL, kept for the next ask (each ask counts as use). get.release(key)
+ * lets one go once the tab no longer shows it, and past keep URLs the least used goes. It rejects
+ * with "expired" (gone, or over a day old), "forbidden" (another person's) or the status. */
+export function fileGetter({ addon, initData, fetchFn = fetch, toUrl, revoke, keep = 50 }) {
+  const kept = new Map();
+  async function get(key) {
+    if (kept.has(key)) {
+      const url = kept.get(key);
+      kept.delete(key);
+      kept.set(key, url);
+      return url;
+    }
+    const response = await fetchFn(`/app/chat/files/${addon}/${encodeURIComponent(key)}`,
+      { headers: { authorization: `tma ${initData()}` } });
+    if (response.status === 404) throw new Error("expired");
+    if (response.status === 403) throw new Error("forbidden");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const url = toUrl(await response.blob());
+    kept.set(key, url);
+    while (kept.size > keep) {
+      const [oldest, oldUrl] = kept.entries().next().value;
+      kept.delete(oldest);
+      revoke(oldUrl);
+    }
+    return url;
+  }
+  get.release = (key) => {
+    if (!kept.has(key)) return;
+    revoke(kept.get(key));
+    kept.delete(key);
+  };
+  return get;
+}

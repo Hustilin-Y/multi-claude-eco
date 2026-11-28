@@ -377,6 +377,36 @@ def backfilled(user):
     return [event for _, given in offered("chat_backfill", user) for event in given or [] if isinstance(event, dict)]
 
 
+FILE_MAX = 8 * 1024 * 1024  # bytes the relay takes in one PUT
+FILE_TYPES = ("image/jpeg", "image/png", "application/octet-stream")
+FILE_ADDON_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+
+
+def put_file(user, addon, path, content_type):
+    """For other add-ins: put the file at path on the relay for user's page alone, kept a day there.
+    The key the page asks for it with (api.file in a tab), or None when there's no relay, the file
+    is missing, over 8 MB or of a type the relay doesn't take, or the relay refused it. Streamed."""
+    import secrets
+    from multiclaude.router import relay_entrance
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if size > FILE_MAX or content_type not in FILE_TYPES or not FILE_ADDON_RE.fullmatch(addon or ""):
+        log(f"chat: {addon}'s file for {user.name} refused before sending ({size} bytes, {content_type})")
+        return None
+    key = secrets.token_urlsafe(24)  # 32 characters
+    url, token = relay_entrance.address(f"/chat/files/{addon}/{key}"), relay_entrance.token()
+    if not url or not token:
+        return None
+    try:
+        relay_entrance.put_file(f"{url}?reader={user.chat_id}", token, path, content_type)
+    except OSError as e:
+        log(f"chat: can't put {addon}'s file on the relay: {e}")
+        return None
+    return key
+
+
 def is_open(user):
     """For other add-ins: whether user's page reads the feed now, so there's someone to build for."""
     feed = _feeds.get(user.name)
