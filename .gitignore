@@ -13,3 +13,4 @@ __pycache__/
 node_modules/
 relay/.wrangler/
 relay/public/app/addons/
+relay/wrangler.deploy.toml

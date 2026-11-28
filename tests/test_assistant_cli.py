@@ -883,6 +883,7 @@ def test_relay_deploy_uploads_the_page_files_of_the_add_ins_that_are_on(home):
     """[AC-X0] An add-in's relay-public/ goes up with the page; one turned off leaves nothing there."""
     shutil.copytree(BIN.parent / "relay" / "public", home.root / "relay" / "public",
                     ignore=shutil.ignore_patterns("addons"))
+    shutil.copy(BIN.parent / "relay" / "wrangler.toml", home.root / "relay" / "wrangler.toml")
     for program, script in (("curl", FAKE_CURL), ("npx", FAKE_NPX)):
         (home.fake.bin / program).write_text(script)
         (home.fake.bin / program).chmod(0o755)
@@ -1059,3 +1060,65 @@ def test_code_mode_is_on_only_for_a_person_whose_entry_asks_for_it(tmp_path):
     assert on["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] == "1"
     assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in off
     assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in unset and unset["TG_CHAT_ID"] == ALICE_CHAT
+
+
+FAKE_NPX_R2 = """#!/bin/sh
+# wrangler with an R2 account: every call logged; "r2 bucket list" lists what "r2 bucket create" made,
+# "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the config it was given
+echo "$*" >> "$FAKE_CLAUDE_DIR/npx.log"
+case "$*" in
+  *"r2 bucket list"*) cat "$FAKE_CLAUDE_DIR/buckets" 2>/dev/null ;;
+  *"r2 bucket create "*) echo "name:           ${*##* }" >> "$FAKE_CLAUDE_DIR/buckets" ;;
+  *"lifecycle list"*) cat "$FAKE_CLAUDE_DIR/rules" 2>/dev/null ;;
+  *"lifecycle add"*) echo "Rule ID: expire-1d" >> "$FAKE_CLAUDE_DIR/rules" ;;
+  *" deploy"*)
+    config=""; prev=""
+    for word in "$@"; do [ "$prev" = "--config" ] && config=$word; prev=$word; done
+    cp "${config:-wrangler.toml}" "$FAKE_CLAUDE_DIR/deployed.toml" ;;
+  *) cat >/dev/null ;;
+esac
+"""
+
+
+def _r2_home(home, addons):
+    shutil.copytree(BIN.parent / "relay" / "public", home.root / "relay" / "public",
+                    ignore=shutil.ignore_patterns("addons"))
+    shutil.copy(BIN.parent / "relay" / "wrangler.toml", home.root / "relay" / "wrangler.toml")
+    for program, script in (("curl", FAKE_CURL), ("npx", FAKE_NPX_R2)):
+        (home.fake.bin / program).write_text(script)
+        (home.fake.bin / program).chmod(0o755)
+    (home.root / "state").mkdir()
+    (home.root / "state" / "cloudflare.json").write_text(json.dumps({"api_token": "t", "account_id": "a"}))
+    (home.root / "config.json").write_text(json.dumps({"addons": addons}))
+
+
+def _npx_calls(home):
+    log = home.fake.home / "npx.log"
+    return [line.split("wrangler@", 1)[-1].split(" ", 1)[-1] for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_relay_deploy_makes_the_file_bucket_first_and_only_once(home):
+    """The chat add-in's relay-predeploy hook: the bucket the Worker binds exists before the upload,
+    with its one-day rule, and a second deploy makes and adds nothing new."""
+    _r2_home(home, ["chat"])
+
+    assert home.run("relay", "deploy").returncode == 0
+    assert home.run("relay", "deploy").returncode == 0
+
+    calls = _npx_calls(home)
+    assert [c for c in calls if c.startswith("r2 bucket create")] == ["r2 bucket create addon-files"]
+    assert len([c for c in calls if "lifecycle add" in c]) == 1
+    first_deploy = next(i for i, c in enumerate(calls) if c.startswith("deploy"))
+    assert calls.index("r2 bucket create addon-files") < first_deploy
+    deployed = (home.fake.home / "deployed.toml").read_text()
+    assert 'binding = "ADDON_FILES"' in deployed and 'bucket_name = "addon-files"' in deployed
+
+
+def test_relay_deploy_without_the_chat_binds_no_bucket(home):
+    """The file bucket is the chat add-in's: with it off, the Worker deploys without R2 and nothing is made."""
+    _r2_home(home, [])
+
+    assert home.run("relay", "deploy").returncode == 0
+
+    assert not any(c.startswith("r2 ") for c in _npx_calls(home))
+    assert "r2_buckets" not in (home.fake.home / "deployed.toml").read_text()

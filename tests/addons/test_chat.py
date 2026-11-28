@@ -908,3 +908,78 @@ def test_a_tab_names_its_own_module_and_its_requests_reach_its_add_in(r, desk, c
     assert ext.tab_actions == [("alice", "review", {"repo": "a/b", "branch": "main"})]
     assert [(r["client_id"], r["text"]) for r in shown(chat, "assist_result")] == [(CID, "started")]
     assert desk.users["alice"].queue == []
+
+
+# --- the file channel: an add-in's file for one person, through the relay's R2 bucket -----------------
+
+def test_put_file_puts_the_bytes_for_that_person_and_gives_a_key(chat, desk, tmp_path, monkeypatch):
+    from multiclaude.router import relay_entrance
+    sent = []
+    monkeypatch.setattr(relay_entrance, "put_file", lambda url, token, path, content_type: sent.append(
+        (url.removeprefix("https://relay.test"), token, Path(path).read_bytes(), content_type)))
+    picture = tmp_path / "snap.jpg"
+    picture.write_bytes(b"\xff\xd8jpeg")
+
+    key = chat.put_file(desk.users["alice"], "bambu", picture, "image/jpeg")
+
+    assert key is not None and len(key) == 32 and set(key) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+    [(path, token, body, content_type)] = sent
+    assert path == f"/chat/files/bambu/{key}?reader={ALICE_CHAT}"
+    assert (token, body, content_type) == (RELAY["relay_token"], b"\xff\xd8jpeg", "image/jpeg")
+
+
+def test_put_file_refuses_without_asking_the_relay(chat, desk, tmp_path, monkeypatch):
+    from multiclaude.router import relay_entrance
+    sent = []
+    monkeypatch.setattr(relay_entrance, "put_file", lambda *a: sent.append(a))
+    big = tmp_path / "big.bin"
+    with open(big, "wb") as f:
+        f.truncate(8 * 1024 * 1024 + 1)
+    small = tmp_path / "x.html"
+    small.write_bytes(b"<p>")
+    alice = desk.users["alice"]
+    assert chat.put_file(alice, "bambu", big, "application/octet-stream") is None
+    assert chat.put_file(alice, "bambu", small, "text/html") is None
+    assert chat.put_file(alice, "Bad Name", small, "image/png") is None
+    assert chat.put_file(alice, "bambu", tmp_path / "missing.png", "image/png") is None
+    assert sent == []
+
+
+def test_put_file_is_none_when_the_relay_refuses_or_is_missing(chat, desk, tmp_path, monkeypatch, caplog):
+    from multiclaude.router import relay_entrance
+    picture = tmp_path / "p.png"
+    picture.write_bytes(b"\x89PNG")
+
+    def refuse(*a):
+        raise OSError("HTTP Error 503")
+    monkeypatch.setattr(relay_entrance, "put_file", refuse)
+    assert chat.put_file(desk.users["alice"], "bambu", picture, "image/png") is None
+    monkeypatch.setattr(relay_entrance, "settings", lambda: {})
+    assert chat.put_file(desk.users["alice"], "bambu", picture, "image/png") is None
+
+
+def test_relay_put_file_streams_with_its_length(tmp_path):
+    """relay_entrance.put_file sends the file as the body with Content-Length, the bearer and the type."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from multiclaude.router import relay_entrance
+    got = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_PUT(self):
+            got.update(path=self.path, auth=self.headers["Authorization"], type=self.headers["Content-Type"],
+                       length=self.headers["Content-Length"], body=self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(201)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    path = tmp_path / "a.png"
+    path.write_bytes(b"\x89PNG" * 1000)
+    relay_entrance.put_file(f"http://127.0.0.1:{server.server_address[1]}/chat/files/x/k", "tok", path, "image/png")
+    server.shutdown()
+    assert got == {"path": "/chat/files/x/k", "auth": "Bearer tok", "type": "image/png", "length": "4000",
+                   "body": b"\x89PNG" * 1000}
