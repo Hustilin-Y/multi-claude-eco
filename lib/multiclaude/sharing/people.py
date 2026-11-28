@@ -30,20 +30,26 @@ def skill_dirs(base):
 
 
 class Person:
-    """One person's workspace settings and skills, read once."""
+    """One person's workspace settings and skills, read once. An isolated person's workspace belongs to
+    another Linux user that the router's user can't read, so nothing of it is read: they count as having
+    no plugins and no skills."""
 
-    def __init__(self, name, display):
-        self.name, self.display = name, display
-        self.ws = paths.workspace(name)
-        self.files = {s: paths.workspace_settings(name, s) for s in SCOPES}
-        self.settings, self.broken = {}, []
+    def __init__(self, name, display, ws=None, isolated=False):
+        self.name, self.display, self.isolated = name, display, isolated
+        self.ws = ws or paths.workspace(name)
+        self.files = {s: self.ws / ".claude" / ("settings.json" if s == "project" else "settings.local.json")
+                      for s in SCOPES}
+        self.settings, self.broken = {s: {} for s in SCOPES}, []
+        self.skills_dir = self.ws / ".claude" / "skills"
+        self.skills = {}
+        if isolated:
+            return
         for s in SCOPES:
             try:
                 self.settings[s] = jsonfile.read_object(self.files[s])
             except jsonfile.NotAnObject:
                 self.settings[s] = {}  # counts as having nothing, and is never written
                 self.broken.append(self.files[s])
-        self.skills_dir = self.ws / ".claude" / "skills"
         self.skills = {n: tree_hash(d) for n, d in skill_dirs(self.skills_dir).items()}
 
     def merged(self, section):
@@ -81,13 +87,15 @@ class Person:
 
 
 def load_people():
-    return [Person(u.name, u.display) for u in users.load_users().values()]
+    """Everyone whose folder is shared. A person whose session runs as another Linux user (isolated) is left out:
+    nothing is shared with them or from them."""
+    return [Person(u.name, u.display, u.workspace) for u in users.load_users().values() if not u.isolated]
 
 
 def load_person(name):
     """The registered person called name, or None."""
     user = users.load_users().get(name)
-    return Person(user.name, user.display) if user else None
+    return Person(user.name, user.display, user.workspace, bool(user.isolated)) if user else None
 
 
 def everyone_has(people, per_person):

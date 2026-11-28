@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from conftest import nowhere
+from conftest import ISOLATED, nowhere
 
 
 def test_paths_follow_the_environment(lib, tmp_path):
@@ -197,6 +197,46 @@ def test_users(lib):
     assert loaded["b"].pane == "u-b" and loaded["b"].workspace == paths.WORKSPACES / "b"
     assert loaded["b"].timezone == "UTC"
     assert (loaded["b"].entry, loaded["b"].get("quiet_hours")) == ({"telegram_id": 2, "display": "Bee"}, None)
+
+
+def test_isolated_user_workspace_and_claude_dir(lib):
+    from pathlib import Path
+    from multiclaude import jsonfile, paths, users
+    jsonfile.write_json(paths.USERS, {"work": {"telegram_id": "5", "isolated": ISOLATED}})
+    u = users.load_users()["work"]
+    assert u.isolated == ISOLATED
+    assert u.workspace == Path("/srv/isolated/workspace")
+    assert u.claude_dir == Path("/srv/isolated/claude")
+    assert paths.project_dir(u.workspace, u.claude_dir) == Path("/srv/isolated/claude/projects/-srv-isolated-workspace")
+
+
+def test_plain_user_unchanged(lib):
+    from multiclaude import jsonfile, paths, users
+    jsonfile.write_json(paths.USERS, {"ada": {"telegram_id": "1"}})
+    u = users.load_users()["ada"]
+    assert u.isolated is None and u.workspace == paths.workspace("ada") and u.claude_dir == paths.CLAUDE_DIR
+
+
+@pytest.mark.parametrize("left_out", ["permission_mode", "launcher"])
+def test_isolated_needs_every_field(lib, left_out):
+    from multiclaude import jsonfile, paths, users
+    half = {k: v for k, v in ISOLATED.items() if k != left_out}
+    jsonfile.write_json(paths.USERS, {"work": {"telegram_id": "5", "isolated": half}})
+    with pytest.raises(ValueError, match=left_out):
+        users.load_users()
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"permission_mode": "bypassPermissions"}, "bypassPermissions"),
+    ({"linux_user": "-iso-user"}, "can't start with -"),
+    ({"launcher": "bin/launch-claude"}, "launcher must be absolute"),
+    ({"workspace": "isolated/workspace"}, "workspace must be absolute"),
+])
+def test_isolated_refuses_what_would_loosen_or_confuse_it(lib, change, why):
+    from multiclaude import jsonfile, paths, users
+    jsonfile.write_json(paths.USERS, {"work": {"telegram_id": "5", "isolated": {**ISOLATED, **change}}})
+    with pytest.raises(ValueError, match=why):
+        users.load_users()
 
 
 def test_local_time_is_in_the_persons_own_timezone(lib):

@@ -96,6 +96,12 @@ check_programs() {
 # transcripts that --continue and the router read.
 install_managed_settings() {
   local file=/etc/claude-code/managed-settings.json
+  # Already set (the usual case after the first install): no sudo, so the bot's user can run
+  # `assistant install` and `addon enable` without root once the machine has a separate admin.
+  if [ -r "$file" ] && jq -e '.cleanupPeriodDays == 99999 and .skipDangerousModePermissionPrompt == true
+                              and .channelsEnabled == true' "$file" >/dev/null 2>&1; then
+    return 0
+  fi
   sudo mkdir -p "${file%/*}"
   { sudo cat "$file" 2>/dev/null || echo '{}'; } |
     jq '. + {cleanupPeriodDays: 99999, skipDangerousModePermissionPrompt: true, channelsEnabled: true}' |
@@ -361,7 +367,7 @@ cmd_start_users() {
   local names name failed=0
   names=$(jq -r 'keys[]' "$USERS") || die "can't read $USERS"
   for name in $names; do
-    [ -d "$HOME/workspaces/$name" ] || continue
+    [ -d "$(user_workspace "$name")" ] || continue
     asleep "$name" && continue
     start_user "$name" || failed=1
   done
@@ -383,7 +389,7 @@ start_user() {
 # The router does this for its person's next message, with fresh for their /restart.
 cmd_wake() {
   local name="${1:-}"
-  [ -n "$name" ] && [ -d "$HOME/workspaces/$name" ] || die "usage: assistant wake <name>"
+  [ -n "$name" ] && [ -d "$(user_workspace "$name")" ] || die "usage: assistant wake <name>"
   rm -f "$ROOT/state/asleep/$name"
   start_user "$name" ${2:+"$2"}
 }
@@ -454,7 +460,9 @@ cmd_job() {
   done
   prompt="$*"
   [ -n "$prompt" ] || die 'usage: assistant job [--user <name>] [--tools <tools>] [--deny <tools>] [--model <model>] "<instructions>"'
-  ws="$HOME/workspaces/$user"
+  # A job runs claude as this Linux user, with tg: never for a person whose session runs as another one.
+  [ -z "$(user_isolated "$user" linux_user)" ] || die "no jobs for $user: their session runs as another Linux user"
+  ws=$(user_workspace "$user")
   id=$(user_field "$user" telegram_id)
   [ -n "$id" ] && [ -d "$ws" ] || die "unknown user '$user' (see $USERS)"
   title=$(job_title "$prompt")

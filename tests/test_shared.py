@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from conftest import read_json, write_json
+from conftest import ISOLATED, read_json, write_json
 
 OFFICIAL = "claude-plugins-official"
 FOO = f"foo@{OFFICIAL}"
@@ -311,6 +311,56 @@ def test_sync_baseline_holds_what_was_in_user_scope_before_the_first_run(box):
 
 
 # --- the router's command contract -------------------------------------------------------------
+
+BY_HAND = "This person's tools are set up by hand on the machine."
+
+
+def add_isolated(box):
+    users = read_json(box.root / "users.json")
+    write_json(box.root / "users.json", {**users, "work": {"telegram_id": "7", "display": "Work", "isolated": ISOLATED}})
+
+
+def test_an_isolated_person_workspace_is_never_read(shared, tmp_path):
+    from multiclaude.sharing import inventory
+    from multiclaude.sharing.people import Person
+
+    ws = tmp_path / "work"
+    (ws / ".claude" / "skills" / "notes").mkdir(parents=True)
+    (ws / ".claude" / "skills" / "notes" / "SKILL.md").write_text("x")
+    settings = ws / ".claude" / "settings.json"
+    write_json(settings, {"enabledPlugins": {FOO: True}})
+    settings.chmod(0)  # the router's user can't read it, as on a real machine
+
+    p = Person("work", "Work", ws, isolated=True)
+
+    assert p.plugins == {} and p.skills == {} and p.broken == []
+    assert inventory.plugins(p) == [] and inventory.skills(p) == []
+
+
+def test_sync_skips_isolated_person(box):
+    box.users("alice", "bob")
+    for name in ("alice", "bob"):
+        box.settings(name, {"enabledPlugins": {FOO: True}})
+    add_isolated(box)  # has nothing, and the sync must neither count that nor touch its workspace
+
+    rc, _, _ = box.shared("sync")
+
+    assert rc == 0
+    assert box.manifest()["plugins"] == [FOO]
+    assert not (box.workspaces / "work").exists()
+
+
+@pytest.mark.parametrize("text", ["/plugin", "/plugin install foo@m", "/skills", "/skills off notes", "/mcp",
+                                  "/mcp add x -- cmd"])
+def test_plugin_command_refused_for_isolated(box, text):
+    box.users("alice")
+    add_isolated(box)
+
+    reply = box.command("work", text)
+
+    assert reply == {"text": BY_HAND, "reload": False}
+    assert box.fake.argvs() == []
+
 
 def test_command_for_an_unknown_person(box):
     box.users("alice")

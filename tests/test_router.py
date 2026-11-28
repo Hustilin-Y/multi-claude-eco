@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import (ALICE_CHAT, BOB_CHAT, FakeProc, append, block_text, channel, read_json, sent, shown, transcript,
+from conftest import (ALICE_CHAT, BOB_CHAT, ISOLATED, FakeProc, append, block_text, channel, read_json, sent, shown, transcript,
                       write_json)
 
 
@@ -1280,6 +1280,91 @@ def test_load_users_follows_users_json(r, desk):
     assert desk.owner is None
 
 
+def test_an_isolated_person_is_followed_in_their_own_claude_dir(r, desk):
+    write_json(r.paths.USERS, {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"},
+                               "work": {"telegram_id": "5", "display": "Work", "isolated": ISOLATED}})
+    os.utime(r.paths.USERS, (time.time() + 5, time.time() + 5))
+    desk.load_users()
+
+    assert desk.users["work"].tail.dir == "/srv/isolated/claude/projects/-srv-isolated-workspace"
+    assert desk.users["alice"].tail.dir.endswith("-workspaces-alice")
+
+
+def test_a_person_who_becomes_isolated_is_followed_in_their_new_claude_dir(r, desk):
+    write_json(r.paths.USERS, {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"},
+                               "work": {"telegram_id": "5", "display": "Work"}})
+    os.utime(r.paths.USERS, (time.time() + 5, time.time() + 5))
+    desk.load_users()
+    assert desk.users["work"].tail.dir.endswith("-workspaces-work")
+
+    write_json(r.paths.USERS, {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"},
+                               "work": {"telegram_id": "5", "display": "Work", "isolated": ISOLATED}})
+    os.utime(r.paths.USERS, (time.time() + 10, time.time() + 10))
+    desk.load_users()
+
+    assert desk.users["work"].tail.dir == "/srv/isolated/claude/projects/-srv-isolated-workspace"
+    assert desk.users["work"].workspace == Path("/srv/isolated/workspace")
+
+
+def isolated_desk(r, desk):
+    write_json(r.paths.USERS, {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"},
+                               "work": {"telegram_id": "5", "display": "Work", "isolated": ISOLATED}})
+    os.utime(r.paths.USERS, (time.time() + 5, time.time() + 5))
+    desk.load_users()
+    return desk.users["work"]
+
+
+@pytest.mark.parametrize("text", ["/model", "/model opus", "/model opus default", "/effort high default", "/mcp login srv"])
+def test_model_effort_and_mcp_login_are_set_up_by_hand_for_an_isolated_person(r, desk, text):
+    from multiclaude import users
+    work = isolated_desk(r, desk)
+
+    desk.inbound(channel(text, chat="5"))
+
+    assert sent(r, "5") == [users.SET_UP_BY_HAND]
+    assert work.queue == []
+
+
+def test_claude_is_found_under_a_sudo_that_forks_rather_than_execs(r, tmp_path, monkeypatch):
+    """An isolated person's claude runs under sudo, which stays its parent: the pane's shell, then sudo, then claude."""
+    sudo, claude = tmp_path / "sudo", tmp_path / "claude"
+    sudo.write_text('#!/bin/sh\n"$@"\nexit $?\n')  # forks claude and waits, as sudo does
+    claude.write_text("#!/bin/sh\nsleep 30\nexit 0\n")
+    for program in (sudo, claude):
+        program.chmod(0o755)
+    shell = subprocess.Popen(["bash", "-c", f'"{sudo}" "{claude}"; exit 0'], start_new_session=True)
+    try:
+        session = r.session.Session("work", "u-work", "/nowhere", "5", "Work", workspace=tmp_path)
+        monkeypatch.setattr(session.pane, "shell_pid", lambda: str(shell.pid))
+        deadline = time.time() + 10
+        while (proc := session.claude_proc()) is None and time.time() < deadline:
+            time.sleep(0.1)
+
+        assert proc is not None
+        parent = Path(f"/proc/{proc[0]}/stat").read_text().rsplit(")", 1)[1].split()[1]
+        assert Path(f"/proc/{proc[0]}/comm").read_text().strip() == "claude"
+        assert Path(f"/proc/{parent}/comm").read_text().strip() == "sudo" and parent != str(shell.pid)
+    finally:
+        os.killpg(shell.pid, signal.SIGKILL)
+        shell.wait()
+
+
+def test_claude_under_takes_the_nearest_claude_below_the_shell(r):
+    ps = ("  10     1    50 bash\n  11    10    40 sudo\n  12    11    40 sudo\n  13    12    30 claude\n"
+          "  14    13     5 claude\n  20     1    99 claude\n")
+
+    assert r.session.claude_under(ps, "10") == (13, 30)
+    assert r.session.claude_under(ps, "99") is None
+
+
+def test_tasks_kept_for_an_isolated_person_are_looked_up_in_their_workspace(r, tmp_path):
+    folder = tmp_path / "elsewhere"
+    write_json(folder / ".claude" / "scheduled_tasks.json", {"tasks": [{"cron": "0 9 * * *"}]})
+    session = r.session.Session("work", "u-work", "/nowhere", "5", "Work", workspace=folder)
+
+    assert session.schedules_inside(time.time(), running_for=60)
+
+
 # --- resilience --------------------------------------------------------------------------------
 
 def desk_transcript(r):
@@ -2177,6 +2262,60 @@ def test_approving_presses_yes_in_the_dialog(r, desk, dialog_on_screen):
     dialog_on_screen.screen.now = "approval-after.txt"
     worker.step(time.time() + 2)
     assert alice.approval is None
+
+
+# --- the safeguards' model-switch question ---------------------------------------------------------
+
+def test_the_safeguards_question_is_read_off_the_screen(r):
+    dialog = r.claude_ui.safeguard_dialog(captured("safeguard-dialog.txt"))
+
+    assert dialog.find("Stay on") == 1 and dialog.cursor == 0 and dialog.deny_in is None
+    assert dialog.text.startswith("Opus 5.5's safeguards flagged this session.") and "Model switch" not in dialog.text
+    assert [label for _, label in dialog.options] == ["Switch automatically", "Stay on Opus 5.5", "Type something.",
+                                                      "Chat about this"]
+    assert r.claude_ui.approval_dialog(captured("safeguard-dialog.txt")) is None
+    for name in ("approval-dialog.txt", "message-put-back.txt", "message-box-empty.txt"):
+        assert r.claude_ui.safeguard_dialog(captured(name)) is None
+
+
+@pytest.fixture
+def flagged(r, desk, monkeypatch):
+    """Alice's assistant stopped by the safeguards, the question on its screen. Down moves its cursor to
+    Stay, Enter closes it and puts the stopped message back in the box, Escape empties the box."""
+    alice = desk.users["alice"]
+
+    def screen():
+        keys = [args[-1] for args, _ in r.keystrokes]
+        if "Escape" in keys:
+            return captured("message-box-empty.txt")
+        if "Enter" in keys:
+            return captured("message-put-back.txt")
+        text = captured("safeguard-dialog.txt")
+        if "Down" in keys:
+            text = text.replace("❯ 1. Switch", "  1. Switch").replace("  2. Stay on", "❯ 2. Stay on")
+        return text
+
+    monkeypatch.setattr(alice.pane, "screen", screen)
+    monkeypatch.setattr(r.session, "SCREEN_POLL", 0.01, raising=False)
+    alice.turn.busy = True
+    return SimpleNamespace(alice=alice, worker=r.work.Worker(alice))
+
+
+def test_the_safeguards_question_is_answered_stay_the_turn_ended_and_the_person_told(r, desk, flagged):
+    alice = flagged.alice
+
+    flagged.worker.step(time.time())
+
+    keys = [args[-1] for args, _ in r.keystrokes]
+    assert keys[:2] == ["Down", "Enter"] and "1" not in keys and "Escape" in keys
+    assert not alice.turn.busy
+    texts = [shown(p) for m, p in r.api_calls if m == "sendRichMessage" and p["chat_id"] == ALICE_CHAT]
+    assert any("safeguards stopped the answer to the last message" in t for t in texts)
+    assert not any(p.get("reply_markup") for m, p in r.api_calls if m == "sendRichMessage")  # no question relayed
+
+
+def test_without_the_question_nothing_is_pressed(r, desk, dialog_on_screen):
+    assert r.work.safeguards.check(dialog_on_screen.alice) is False and r.keystrokes == []
 
 
 def test_denying_moves_to_no_first(r, desk, dialog_on_screen):
