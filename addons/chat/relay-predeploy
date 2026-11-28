@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run by `assistant relay deploy` before the upload, with the Cloudflare token and account in the
+# environment: the R2 bucket the Worker binds as ADDON_FILES (relay-wrangler.toml: files add-ins make
+# for one person, such as a camera picture) has to exist before the deploy, and keeps nothing over a
+# day. Both steps look first, so a second deploy changes nothing.
+set -euo pipefail
+
+BUCKET=addon-files
+RULE=expire-1d
+WRANGLER=${WRANGLER:-wrangler@4.149.0}
+
+buckets=$(npx --yes "$WRANGLER" r2 bucket list 2>/dev/null || true)
+if ! grep -qE "(^|[[:space:]])$BUCKET\$" <<< "$buckets"; then
+  npx --yes "$WRANGLER" r2 bucket create "$BUCKET"
+fi
+rules=$(npx --yes "$WRANGLER" r2 bucket lifecycle list "$BUCKET" 2>/dev/null || true)
+if ! grep -q "$RULE" <<< "$rules"; then
+  npx --yes "$WRANGLER" r2 bucket lifecycle add "$BUCKET" "$RULE" --expire-days 1 --force >/dev/null
+fi

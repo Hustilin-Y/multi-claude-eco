@@ -33,7 +33,12 @@ const PUT_MAX = 8 * 1024 * 1024;                 // bytes of what the VM puts at
 const CUT_NOTE = "… (full text in Telegram)";
 const CLIENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TARGET_RE = /^[a-z0-9][a-z0-9-]*:[\w.:-]{1,80}$/;
-const FIELD_RE = /^\w{1,40}$/;  // "<add-in>:<its own id>": a model another add-in brings
+const FIELD_RE = /^\w{1,40}$/;
+export const FILE_KEPT_FOR = 24 * 60 * 60 * 1000;  // ms a file stays readable (the bucket's own rule deletes it after a day)
+const FILE_TYPES = new Set(["image/jpeg", "image/png", "application/octet-stream"]);
+const FILE_ADDON_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const FILE_KEY_RE = /^[A-Za-z0-9_-]{32}$/;
+const READER_RE = /^\d{1,20}$/;  // "<add-in>:<its own id>": a model another add-in brings
 
 export const routes = [
   { method: "POST", path: "/app/chat/send", handle: send },
@@ -42,6 +47,8 @@ export const routes = [
   { method: "PUT", path: "/chat/members", handle: fromVm },
   { method: "PUT", path: /^\/chat\/history\/([^/]+)$/, handle: historyFromVm },
   { method: "PUT", path: /^\/chat\/(\d+)$/, handle: fromVm },
+  { method: "PUT", path: /^\/chat\/files\/([^/]+)\/([^/]+)$/, handle: fileFromVm },
+  { method: "GET", path: /^\/app\/chat\/files\/([^/]+)\/([^/]+)$/, handle: fileForPage },
 ];
 
 /* --- the page's requests --- */
@@ -155,6 +162,42 @@ async function historyFromVm(request, env, [, id]) {
   const body = await request.text();
   if (body.length > PUT_MAX) return new Response("too large", { status: 413 });
   return answerFromVm(env, historyEnvelopeId(id), body);
+}
+
+/* --- files: an add-in's file for one reader (env.ADDON_FILES, an R2 bucket) --- */
+
+/* The VM puts a file an add-in made for one person: ?reader=<Telegram id>. Kept a day. */
+async function fileFromVm(request, env, [, addon, key]) {
+  if (!fromTheVm(request.headers, env)) return new Response("unauthorized", { status: 401 });
+  if (!env.ADDON_FILES) return Response.json({ error: "no file store" }, { status: 503 });
+  const reader = new URL(request.url).searchParams.get("reader") || "";
+  const type = (request.headers.get("content-type") || "").split(";")[0].trim();
+  if (!FILE_ADDON_RE.test(addon) || !FILE_KEY_RE.test(key) || !READER_RE.test(reader) || !FILE_TYPES.has(type)) {
+    return new Response("bad file", { status: 400 });
+  }
+  const declared = Number(request.headers.get("content-length"));
+  if (declared > PUT_MAX) return new Response("too large", { status: 413 });
+  const body = await request.arrayBuffer();
+  if (body.byteLength > PUT_MAX) return new Response("too large", { status: 413 });
+  await env.ADDON_FILES.put(`${addon}/${key}`, body, { httpMetadata: { contentType: type }, customMetadata: { reader } });
+  return new Response(null, { status: 201 });
+}
+
+/* The page gets a file put for the person it is signed for, while it is under a day old. */
+async function fileForPage(request, env, [, addon, key]) {
+  if (!env.ADDON_FILES) return Response.json({ error: "no file store" }, { status: 503 });
+  const { user, refused } = await signedPerson(request, env, false);
+  if (refused) return refused;
+  if (!FILE_ADDON_RE.test(addon) || !FILE_KEY_RE.test(key)) return Response.json({ error: "not found" }, { status: 404 });
+  const kept = await env.ADDON_FILES.get(`${addon}/${key}`);
+  if (!kept || Date.now() - kept.uploaded.getTime() > FILE_KEPT_FOR) {
+    return Response.json({ error: "not found" }, { status: 404 });
+  }
+  if (kept.customMetadata?.reader !== user) return Response.json({ error: "not yours" }, { status: 403 });
+  return new Response(kept.body, { headers: {
+    "content-type": kept.httpMetadata?.contentType || "application/octet-stream",
+    "cache-control": "private, max-age=300",
+  } });
 }
 
 function inObject(env, what, user, body) {
