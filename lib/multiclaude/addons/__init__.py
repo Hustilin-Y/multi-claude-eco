@@ -3,7 +3,10 @@ in config.json, {"addons": ["voice-notes", "quiet-hours"]}. The core works fully
 
 An add-in's code is the module or package named after it in this package (voice-notes:
 voice_notes.py, slack: slack/); its README, its rules for the assistants and its scripts are in the
-repo's addons/<name>/. An add-in may have no code at all. The core never imports an add-in: it asks enabled(name), or call()s a hook,
+repo's addons/<name>/. An add-in may have no code at all. ALL lists the add-ins that come with the
+repo; one installed beside them (its folder copied into addons/, its code into this package, both
+kept out of git) is known by either, after them, in config.json's order, so installing one never
+edits a tracked file. The core never imports an add-in: it asks enabled(name), or call()s a hook,
 which runs that function of every add-in that is on and defines it. The hooks:
 
 - on_transcript_entry(user, entry, now): a new entry in a person's transcript, before the router
@@ -67,7 +70,11 @@ class _Listing:
         seen_stamp, names = self.seen
         if stamp != seen_stamp:
             listed = config.read().get("addons")
-            names = tuple(name for name in ALL if isinstance(listed, list) and name in listed)
+            listed = [name for name in listed if isinstance(name, str)] if isinstance(listed, list) else []
+            installed = set(installed_beside())
+            names = (tuple(name for name in ALL if name in listed)
+                     + tuple(dict.fromkeys(name for name in listed
+                                           if name not in ALL and (name in installed or _has_code(name)))))
             self.seen = (stamp, names)
         return names
 
@@ -84,8 +91,26 @@ def file_stamp(path):
     return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
+def installed_beside():
+    """The add-ins installed beside the repo's own: each folder in addons/ that ALL doesn't name."""
+    try:
+        return sorted(entry.name for entry in os.scandir(paths.ROOT / "addons")
+                      if entry.is_dir() and entry.name not in ALL and not entry.name.startswith("."))
+    except OSError:
+        return []
+
+
+def _has_code(name):
+    """Whether an add-in's code is in this package: a module or a package named after it."""
+    here = os.path.dirname(__file__)
+    module = name.replace("-", "_")
+    return module.isidentifier() and (os.path.isdir(os.path.join(here, module))
+                                      or os.path.isfile(os.path.join(here, module + ".py")))
+
+
 def names():
-    """The add-ins that are on, in ALL's order. Names config.json lists that aren't add-ins are ignored."""
+    """The add-ins that are on: the repo's in ALL's order, then those installed beside them in
+    config.json's order. Names config.json lists that aren't add-ins are ignored."""
     return _listing.names()
 
 
@@ -125,7 +150,7 @@ def _failed(module, hook):
 
 
 def call(hook, *args):
-    """hook(*args) of every add-in that's on and has it: their results, in ALL's order."""
+    """hook(*args) of every add-in that's on and has it: their results, in names()' order."""
     results = []
     for module, fn in _hooks(hook):
         try:
