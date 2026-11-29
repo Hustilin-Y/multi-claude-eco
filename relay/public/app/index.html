@@ -11,10 +11,10 @@
 <link rel="stylesheet" href="chat.css">
 </head>
 <body>
-<!-- The tab bar shows only while the chat add-in is on (chat.js). -->
+<!-- The tab bar shows only while the chat add-in is on and there's a tab besides the panel (chat.js). -->
 <nav id="tabs" class="tabs" role="tablist" hidden>
-  <button type="button" role="tab" data-tab="chat">Chat</button>
-  <button type="button" role="tab" data-tab="panel">Panel</button>
+  <button type="button" role="tab" data-tab="chat" data-i18n="tab.chat" hidden></button>
+  <button type="button" role="tab" data-tab="panel" data-i18n="tab.panel"></button>
 </nav>
 <main id="panel">
   <p id="status" class="status" data-i18n="status.loading">Loading…</p>

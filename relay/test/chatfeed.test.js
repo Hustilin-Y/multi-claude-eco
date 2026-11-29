@@ -297,3 +297,24 @@ test("a tab's api.back is keyed by the tab's id, which differs from its add-in's
   const source = readFileSync(join(APP, "chat.js"), "utf8");
   assert.match(source, /back: tabBack\(back, entry\.tab\.id\)/);  // the shell wires it by the tab's id
 });
+
+// -- The chat screen off, and add-in tabs in the page's language ------------------------------------
+
+test("the chat screen shows only while the router's settings say so, or, before any, when the page opened on it", async () => {
+  const { chatScreen } = await import("../public/app/chatfeed.js");
+  assert.equal(chatScreen({ screen: true }, false), true);
+  assert.equal(chatScreen({ screen: false }, true), false);
+  assert.equal(chatScreen({}, false), true);  // a router from before the setting: the screen was always on
+  assert.equal(chatScreen(null, true), true);
+  assert.equal(chatScreen(null, false), false);
+});
+
+test("a tab's title is its add-in's text, or its text in the page's language, else English, else any", async () => {
+  const { tabTitle } = await import("../public/app/chatfeed.js");
+  assert.equal(tabTitle({ id: "p:print", title: "Print" }, "ru"), "Print");
+  const titles = { id: "p:print", title: { en: "Print", ru: "Печать", uk: "Друк" } };
+  assert.deepEqual(["en", "ru", "uk"].map((code) => tabTitle(titles, code)), ["Print", "Печать", "Друк"]);
+  assert.equal(tabTitle({ id: "p:print", title: { en: "Print" } }, "uk"), "Print");
+  assert.equal(tabTitle({ id: "p:print", title: { ru: "Печать" } }, "uk"), "Печать");
+  assert.equal(tabTitle({ id: "p:print", title: {} }, "en"), "p:print");
+});

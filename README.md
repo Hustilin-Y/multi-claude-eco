@@ -26,7 +26,7 @@ Add-ins are in the repo but off until the owner turns them on. The core works fu
 | Add-in | What it does | What it needs |
 | --- | --- | --- |
 | [slack](addons/slack/README.md) | People talk to their assistant from a Slack DM too | The relay, a Slack app |
-| [chat](addons/chat/README.md) | A chat screen in the Mini App, next to the control panel, with model and effort pickers, rich Markdown, the assistant's steps and a Stop button, onto the same assistant as the Telegram chat | The relay |
+| [chat](addons/chat/README.md) | Other add-ins' tabs in the Mini App, next to the control panel, and, when `config.json` turns it on, a chat screen there with model and effort pickers, rich Markdown, the assistant's steps and a Stop button, onto the same assistant as the Telegram chat | The relay |
 | [siri](addons/siri/README.md) | People talk to their assistant through Siri, with an Apple Shortcut | The relay, Apple's Shortcuts app |
 | [voice-notes](addons/voice-notes/README.md) | Voice notes are transcribed with Whisper before the assistant gets them | uv, about 1 GB of disk |
 | [stickers](addons/stickers/README.md) | Stickers reach the assistant as a picture, animated ones as a grid of frames, not only as their emoji | uv, about 100 MB of disk |

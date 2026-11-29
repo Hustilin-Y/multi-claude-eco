@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ALICE_CHAT, BOB_CHAT, RELAY, TOKEN, append, channel, signed, write_json
+from conftest import ALICE_CHAT, BOB_CHAT, RELAY, TOKEN, append, channel, read_json, signed, write_json
 
 CID = "0b9f3c2e-5d4a-4c1b-9e8f-7a6b5c4d3e2f"
 OTHER_CID = "1c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30"
@@ -24,6 +24,7 @@ def chat(r, desk, addons_on, monkeypatch):
     """The chat add-in on for the router, with the relay set up, every PUT on it recorded in
     chat.puts as (path, body), and background work done at once."""
     addons_on("chat")
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "chat": {"screen": True}})  # the chat screen on
     from multiclaude.addons import chat
     from multiclaude.addons.chat import events, feed, files
     from multiclaude.router import relay_entrance
@@ -745,7 +746,7 @@ def ext(r, chat, monkeypatch):
     real = addons._module
     monkeypatch.setattr(addons, "ALL", (*addons.ALL, "ext"))
     monkeypatch.setattr(addons, "_module", lambda name: fake if name == "ext" else real(name))
-    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"]})
+    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"], "chat": {"screen": True}})
     return fake
 
 
@@ -983,3 +984,68 @@ def test_relay_put_file_streams_with_its_length(tmp_path):
     server.shutdown()
     assert got == {"path": "/chat/files/x/k", "auth": "Bearer tok", "type": "image/png", "length": "4000",
                    "body": b"\x89PNG" * 1000}
+
+
+# --- the chat screen off, as it is unless config.json turns it on: the tabs other add-ins bring stay ---
+
+@pytest.fixture
+def hidden(r, chat, ext):
+    """The chat add-in and the stand-in add-in on, with the chat screen off."""
+    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"]})
+    return chat
+
+
+def test_with_the_screen_off_the_button_stays_the_panels_and_help_names_no_chat(r, desk, hidden):
+    from multiclaude.router import panel
+    panel.set_menu_button()
+
+    ((_, params),) = [c for c in r.api_calls if c[0] == "setChatMenuButton"]
+    assert (params["menu_button"]["text"], params["menu_button"]["web_app"]["url"]) == ("Panel", "https://relay.test/app/")
+    assert hidden.help_info(desk.users["alice"], "Telegram") == {}
+
+
+def test_with_the_screen_off_slash_chat_is_no_command_of_the_add_in(r, desk, hidden):
+    msg = r.messages.parse(channel("/chat"))
+    assert hidden.on_message(desk.users["alice"], msg, time.time()) is False
+
+
+def test_with_the_screen_off_a_message_from_the_page_reaches_no_one(r, desk, hidden, ext):
+    alice = desk.users["alice"]
+    desk.relay_inbound(message("hello"))
+    desk.relay_inbound(message("hi there", client_id=OTHER_CID, target="ext:m1"))
+
+    assert alice.queue == [] and dm_copies(r) == [] and ext.messages == []
+
+
+def test_with_the_screen_off_a_tabs_request_still_reaches_its_add_in(r, desk, hidden, ext):
+    desk.relay_inbound(message("review", kind="tab_action", action="ext:review", values={"repo": "a/b"}))
+
+    assert ext.tab_actions == [("alice", "review", {"repo": "a/b"})]
+    assert desk.users["alice"].queue == []
+
+
+def test_with_the_screen_off_the_feed_carries_the_tabs_and_none_of_the_conversation(r, desk, hidden):
+    alice = desk.users["alice"]
+    path = session_transcript(r, alice)
+    append(path, {"type": "user", "message": {"role": "user", "content": "a secret plan"}, "timestamp": "2026-11-14T09:00:00Z"})
+    outbox_record(hidden, "alice", "an answer", 77)
+    open_page(desk, hidden)
+
+    kinds = {e["kind"] for e in feed_events(hidden)}
+    (settings,) = shown(hidden, "settings")
+    assert settings["screen"] is False and settings["tabs"][0]["id"] == "ext:runs"
+    assert kinds <= {"settings", "model_message"}  # the stand-in's own backfill may come; nothing of the conversation
+    assert "secret" not in json.dumps(feed_events(hidden)) and "an answer" not in json.dumps(feed_events(hidden))
+
+
+def test_with_the_screen_on_the_settings_say_so(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    assert shown(chat, "settings")[0]["screen"] is True
+
+
+def test_a_tabs_title_may_come_in_each_language_of_the_page(r, desk, hidden, ext):
+    ext.more_tabs = [{"id": "print", "title": {"en": "Print", "ru": "Печать", "uk": "Друк", "de": "Druck", "x": 5}}]
+    open_page(desk, hidden)
+    tabs = shown(hidden, "settings")[0]["tabs"]
+    assert tabs[1]["title"] == {"en": "Print", "ru": "Печать", "uk": "Друк"}
