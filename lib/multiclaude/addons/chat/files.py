@@ -19,7 +19,7 @@ SEEN_FOR = 24 * 3600         # a client id taken this long ago is forgotten
 LINE_MAX = 256 * 1024        # a longer line (a pasted picture, a huge tool result) is skipped unread
 CHUNK = 64 * 1024
 TRANSCRIPT_WINDOW = 3 * 1024 * 1024 - LINE_MAX  # bytes of transcript one backfill or history request reads
-OUTBOX_WINDOW = 1024 * 1024 - LINE_MAX          # and of outbox: together never over 4 MB (SPEC N1a)
+OUTBOX_WINDOW = 1024 * 1024 - LINE_MAX          # and of outbox: together never over 4 MB
 CLIENT_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 opener = open  # how files are opened for reading; the tests count what is read through it

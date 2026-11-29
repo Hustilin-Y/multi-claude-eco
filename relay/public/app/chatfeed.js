@@ -327,6 +327,17 @@ export function chatScreen(settings, openedOnChat) {
   return settings ? settings.screen !== false : openedOnChat;
 }
 
+/* An add-in tab's listener, which never lets what it throws reach the page: told off with warn instead. */
+export function guarded(listener, addon, warn = console.warn) {
+  return (...args) => {
+    try {
+      listener(...args);
+    } catch (error) {
+      warn(`${addon}'s tab: ${error.message}`);
+    }
+  };
+}
+
 /* A tab's title: its add-in's text, or {language: text}, in the page's language, else English, else any. */
 export function tabTitle(tab, language) {
   const title = tab.title;

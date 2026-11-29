@@ -12,11 +12,11 @@
  *
  * Other add-ins may bring tabs (an ES module of theirs at addons/<add-in>/tab.js, given mount(root, api)),
  * models (a message to one goes to that add-in, never to the assistant: the composer's target) and
- * actions (a form that fills the composer), all listed in the settings event (chat add-in, X1–X6).
+ * actions (a form that fills the composer), all listed in the settings event.
  * The tab bar and the tabs speak the page's language (i18n.js); the chat screen's words are English.
  */
 import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, backRouter, busy, chatScreen, tabBack,
-  composerCheck, enterSends, fileGetter, fileSize, fillTemplate, localMessage,
+  composerCheck, enterSends, fileGetter, fileSize, fillTemplate, guarded, localMessage,
   modelGroups, newConversation, setState, sourceLabel, statusText, switchOutcome, tabTitle, targetBusy, targetStatusText }
   from "./chatfeed.js";
 import { lang, onLang, t } from "./i18n.js";
@@ -85,15 +85,19 @@ function screenOn() {
   return chatScreen(conversation.settings, openedOnChat);
 }
 
-/* One read of the feed while the Panel shows, for the tabs other add-ins bring (its settings event).
- * With the chat screen off the router puts nothing of the conversation on it. */
+/* A read or two of the feed while the Panel shows, for the tabs other add-ins bring (its settings
+ * event). The first gives what the relay holds, which may have no settings among its last events;
+ * the second waits at the relay for what the router builds, which starts with them. With the chat
+ * screen off the router puts nothing of the conversation on it. */
 async function peek() {
   try {
-    const read = await relay("chat/feed", { after: 0 });
-    if (polling) return;  // a tab opened meanwhile, and reads the feed itself
-    apply(conversation, read.events, true);
-    draw();
-    tellTabs();
+    for (let read = 0; read < 2 && !conversation.settings; read += 1) {
+      const answer = await relay("chat/feed", { after: read ? conversation.lastSeq : 0 });
+      if (polling) return;  // a tab opened meanwhile, and reads the feed itself
+      apply(conversation, answer.events, read === 0);
+      draw();
+      tellTabs();
+    }
   } catch {
     // the tabs come with the next read, once a tab is opened
   }
@@ -161,7 +165,7 @@ async function mountTab(entry) {
     },
     /* The page's language ("en", "ru" or "uk"), and fn(code) whenever it changes: what stops it. */
     lang,
-    onLang,
+    onLang: (listener) => onLang(guarded(listener, addon)),
     /* Send the add-in a request (chat_tab_action): {text} or {error}. Every check a message gets. */
     async request(id, values = {}) {
       const clientId = crypto.randomUUID();

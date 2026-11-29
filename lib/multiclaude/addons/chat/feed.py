@@ -76,6 +76,7 @@ class Feed:
         self.next_look = 0.0
         self.next_extras, self.extras = 0.0, {}  # what other add-ins bring (chat.extras)
         self.waking_since = None          # a message came for it asleep: "waking" until its transcript moves
+        self.screen = None                # whether the chat screen was on when it was built
 
     @property
     def name(self):
@@ -110,8 +111,10 @@ class Feed:
                 self.outbox_at = files.size_of(files.outbox(self.name))
                 self.pending, self.status, self.settings = [], None, None
                 now = time.time()
-                for event in merged(built + chat.backfilled(self.user)):
+                theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
+                for event in merged(built + theirs):
                     self.add(event, now)
+                self.screen = screen  # what it was built for: a change builds it afresh (tick)
                 if screen:
                     self.add({"kind": "history", "cursor": cursor}, now)
                 self.look(now, force=True)
@@ -140,9 +143,13 @@ class Feed:
             return
         if not self.ready or not self.lock.acquire(blocking=False):
             return  # still backfilling
+        from multiclaude.addons import chat
+        if chat.screen() != self.screen:  # turned on or off meanwhile: the page's next read builds it afresh
+            self.ready = False
+            self.lock.release()
+            return
         try:
-            from multiclaude.addons import chat
-            if chat.screen():
+            if self.screen:
                 self.follow(now)
             self.look(now)
         finally:

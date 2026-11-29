@@ -1,5 +1,5 @@
 // The chat page's state (public/app/chatfeed.js), its highlighter and its Markdown's raw HTML, and the
-// page's weight. IDs in brackets name the acceptance criteria the add-in was built to.
+// page's weight.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +19,6 @@ function message(seq, key = `a:${seq}`, extra = {}) {
 }
 
 test("a first read takes whatever seq comes, even after a clear far along", () => {
-  // [AC-12.5]
   const conversation = newConversation();
   const gap = apply(conversation, [message(1043), message(1044)], true);
   assert.equal(gap, false);
@@ -27,7 +26,6 @@ test("a first read takes whatever seq comes, even after a clear far along", () =
 });
 
 test("a jump in seq is a gap, and the re-read shows nothing twice", () => {
-  // [AC-12.4]
   const conversation = newConversation();
   apply(conversation, [message(99), message(100)], true);
   assert.equal(apply(conversation, [message(105)]), true);
@@ -67,7 +65,6 @@ test("older history goes before what's shown, once", () => {
 });
 
 test("the composer counts from 14,000 and refuses more than 16,000 or nothing", () => {
-  // [AC-2.6, AC-2.7]
   assert.deepEqual(composerCheck("x".repeat(13999)), { ok: true, counter: "", reason: "" });
   assert.equal(composerCheck("x".repeat(14000)).counter, "14,000 / 16,000");
   const over = composerCheck("x".repeat(16001));
@@ -86,7 +83,6 @@ test("the status line says what runs and for how long", () => {
 });
 
 test("Enter sends on a desktop Telegram and adds a line on a phone", () => {
-  // [AC-2.8]
   assert.equal(enterSends("tdesktop"), true);
   assert.equal(enterSends("ios"), false);
   assert.equal(enterSends("android"), false);
@@ -109,7 +105,7 @@ test("code is highlighted, and never let out as HTML", () => {
 });
 
 test("raw HTML in an answer is shown as text, but for a collapsible section", async () => {
-  // [AC-2.9, AC-2.10] The page's DOMPurify then removes anything that could still run.
+  // The page's DOMPurify then removes anything that could still run.
   const { rawHtml } = await import("../public/app/markdown.js");
   assert.equal(rawHtml("<details><summary>More</summary>"), "<details><summary>More</summary>");
   assert.equal(rawHtml("<img src=x onerror=alert(1)>"), "&lt;img src=x onerror=alert(1)&gt;");
@@ -122,7 +118,6 @@ test("every string the chat shows is in one table", () => {
 });
 
 test("the page weighs under 300 KB gzipped, Telegram's script aside", () => {
-  // [AC-N2]
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -137,7 +132,6 @@ test("the page weighs under 300 KB gzipped, Telegram's script aside", () => {
 });
 
 test("an action's form fills its template, a switch with its words, and nothing else", () => {
-  // [AC-X5]
   const action = { template: "/go {pipeline} in {repo}: {task}. {private}",
     form: [{ name: "pipeline" }, { name: "repo" }, { name: "task", type: "textarea" },
       { name: "private", type: "switch", on: "Private.", off: "Not private." }] };
@@ -148,14 +142,12 @@ test("an action's form fills its template, a switch with its words, and nothing 
 });
 
 test("the model sheet lists Claude's models first, then each add-in's group", () => {
-  // [AC-X2]
   const groups = modelGroups(["opus", "sonnet"], [{ target: "ext:a", label: "A", group: "Elsewhere" },
     { target: "ext:b", label: "B", group: "Elsewhere" }, { target: "other:c", label: "C", group: "Other" }]);
   assert.deepEqual(groups.map((g) => [g.title, g.models.length]), [["Claude", 2], ["Elsewhere", 2], ["Other", 1]]);
 });
 
 test("a target's status and an add-in's state are kept apart from the assistant's", () => {
-  // [AC-X4, AC-X6]
   const conversation = newConversation();
   const since = "2026-11-14T10:00:00.000Z";
   apply(conversation, [{ seq: 1, kind: "status", state: "idle", since },
@@ -171,7 +163,6 @@ test("a target's status and an add-in's state are kept apart from the assistant'
 });
 
 test("Improve shows only where the form's add-in can help, and only for text it may send", () => {
-  // [AC-F3.1]
   const action = { addon: "ext" };
   const field = { name: "task", type: "textarea", assist: { label: "✨ Improve" } };
   assert.equal(assistShown(action, field, { assist: ["ext"] }), true);
@@ -317,4 +308,13 @@ test("a tab's title is its add-in's text, or its text in the page's language, el
   assert.equal(tabTitle({ id: "p:print", title: { en: "Print" } }, "uk"), "Print");
   assert.equal(tabTitle({ id: "p:print", title: { ru: "Печать" } }, "uk"), "Печать");
   assert.equal(tabTitle({ id: "p:print", title: {} }, "en"), "p:print");
+});
+
+test("a tab's listener that throws is told off, never lets the throw reach the page", async () => {
+  const { guarded } = await import("../public/app/chatfeed.js");
+  const warned = [];
+  const calls = [];
+  const listener = guarded((code) => { calls.push(code); throw new Error("broken"); }, "printer", (text) => warned.push(text));
+  assert.doesNotThrow(() => listener("ru"));
+  assert.deepEqual([calls, warned], [["ru"], ["printer's tab: broken"]]);
 });

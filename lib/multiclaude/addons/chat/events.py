@@ -33,7 +33,7 @@ SECRET_RES = [
     re.compile(r"()(\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)"),
     re.compile(r"()(-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z))", re.S),
 ]
-# File names that say a file holds secrets (SPEC 6.4), matched against a path's last part or all of it.
+# File names that say a file holds secrets, matched against a path's last part or all of it.
 SENSITIVE_NAME_RES = [re.compile(p) for p in (r"\.env(\..*)?", r".*credential.*", r".*secret.*", r"id_.*",
                                               r".*\.pem", r".*\.key")]
 SENSITIVE_PATH_RES = [re.compile(r"(^|/)\.claude/channels/"), re.compile(r"(^|/)assistant/\.env$")]

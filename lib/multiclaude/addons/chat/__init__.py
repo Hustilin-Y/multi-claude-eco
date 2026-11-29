@@ -214,7 +214,8 @@ def answer_history(desk, payload):
         from multiclaude.addons.chat.feed import older
         from multiclaude.router import relay_entrance
         try:
-            relay_entrance.answer(f"/chat/history/{request_id}", older(user, payload.get("cursor"), feed.left))
+            found = older(user, payload.get("cursor"), feed.left) if screen() else {"events": [], "cursor": None}
+            relay_entrance.answer(f"/chat/history/{request_id}", found)
         except OSError as e:
             log(f"{user.name}: can't put older chat history on the relay: {e}")
     later(answer)
@@ -276,8 +277,8 @@ def take_message(desk, payload, now=None):
 
 
 def to_target(user, target, text, client_id, now):
-    """A message to an add-in's target (X3): to that add-in, never to the assistant: no copy in the
-    Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead (X6)."""
+    """A message to an add-in's target: to that add-in, never to the assistant: no copy in the
+    Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead."""
     feed, name = feed_of(user), target.split(":", 1)[0]
     feed.message_came(now, wake=False)
     if text.strip() == "/stop":
@@ -303,7 +304,7 @@ def assist_request(payload):
 
 
 def to_assist(user, payload, client_id, now):
-    """A form's request to improve one of its fields (F3): to the add-in that brings the form, in the
+    """A form's request to improve one of its fields: to the add-in that brings the form, in the
     background, its answer back as an assist_result event. Never to the assistant."""
     name, action = payload["action"].split(":", 1)
     feed = feed_of(user)
@@ -363,7 +364,7 @@ def offer(name, hook, *args):
 
 
 def extras(user):
-    """The tabs, models and actions the add-ins that are on bring to user's chat (X1, X2, X5)."""
+    """The tabs, models and actions the add-ins that are on bring to user's chat."""
     def listed(hook):
         return [(name, item) for name, items in offered(hook, user) for item in items or []
                 if isinstance(item, dict) and item.get("id")]
@@ -447,8 +448,8 @@ def feed_add(user, event):
     if kind == "addon_state" and len(json.dumps(event, ensure_ascii=False).encode()) > ADDON_STATE_MAX:
         log(f"{user.name}: {event.get('addon')}'s state for the chat is over {ADDON_STATE_MAX} bytes; left out")
         return False
-    if not is_open(user):
-        return False
+    if not is_open(user) or kind != "addon_state" and not screen():
+        return False  # with the chat screen off its page shows the add-ins' tabs alone
     _feeds[user.name].add(event)
     return True
 
