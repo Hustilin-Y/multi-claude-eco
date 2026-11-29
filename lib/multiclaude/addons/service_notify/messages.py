@@ -8,7 +8,6 @@ import re
 import tempfile
 import threading
 import time
-from collections import defaultdict
 from pathlib import Path
 
 from multiclaude import config, jsonfile, paths, questions, telegram, users
@@ -22,9 +21,57 @@ MAX_FILES = 10
 MAX_DEDUPE = 128
 DEFAULT_EXPIRES, MAX_EXPIRES = 86400, 7 * 86400
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+DEDUPE_WAIT = 5  # seconds a send waits for one with the same dedupe key still on its way, then 429
 BUTTONS_WAIT = 5  # seconds Telegram may ask to wait before the buttons go on, waited for within the send
+class LockMap:
+    """A lock per key, kept only while someone holds or waits for it, so the map never grows with
+    the messages a router has seen: with LOCKS[key]: ..."""
+
+    def __init__(self):
+        self._locks, self._users, self._guard = {}, {}, threading.Lock()
+
+    def __len__(self):
+        return len(self._locks)
+
+    def __getitem__(self, key):
+        return _Held(self, key)
+
+    def acquire(self, key, timeout=None):
+        """Hold key's lock; with timeout, False when it couldn't within that many seconds."""
+        with self._guard:
+            lock = self._locks.setdefault(key, threading.Lock())
+            self._users[key] = self._users.get(key, 0) + 1
+        if lock.acquire(timeout=-1 if timeout is None else timeout):
+            return True
+        self._done_with(key)
+        return False
+
+    def release(self, key):
+        self._locks[key].release()
+        self._done_with(key)
+
+    def _done_with(self, key):
+        with self._guard:
+            self._users[key] -= 1
+            if not self._users[key]:
+                del self._users[key], self._locks[key]
+
+
+class _Held:
+    def __init__(self, owner, key):
+        self.owner, self.key = owner, key
+
+    def __enter__(self):
+        self.owner.acquire(self.key)
+
+    def __exit__(self, *exc):
+        self.owner.release(self.key)
+
+
 # One lock per kept message (chat, message id): a tap, an edit and the expiry sweep take it.
-MESSAGE_LOCKS = defaultdict(threading.Lock)
+MESSAGE_LOCKS = LockMap()
+# One per (service, dedupe key): two sends of the same event at once go out once.
+DEDUPE_LOCKS = LockMap()
 
 
 class Refused(Exception):
@@ -254,6 +301,19 @@ def take_keyboard_off(chat, msg_id):
 
 def send(service, request, now):
     request = check_object(request)
+    dedupe = request.get("dedupe")
+    if not (isinstance(dedupe, str) and dedupe):
+        return send_once(service, request, now)
+    key = (service, dedupe)
+    if not DEDUPE_LOCKS.acquire(key, timeout=DEDUPE_WAIT):  # an upload may take minutes: not a slot held meanwhile
+        raise Refused(429, "rate_limited", "a send with this dedupe key is still on its way", retry_after=DEDUPE_WAIT)
+    try:  # its check, the send and its record, as one
+        return send_once(service, request, now)
+    finally:
+        DEDUPE_LOCKS.release(key)
+
+
+def send_once(service, request, now):
     text = check_text(request.get("text"))
     rows = check_buttons(request["buttons"]) if request.get("buttons") is not None else []
     files = check_files(request["files"]) if request.get("files") is not None else []
@@ -325,17 +385,22 @@ def put_buttons_on(chat, msg_id, rows):
                                              f"{e.detail or e.code}", message_id=msg_id) from None
 
 
-def own_chat(service, msg_id):
-    """The chat of a message the service sent, or 404."""
-    chat = store.Service(service).chat_of(msg_id) if str(msg_id).isdigit() else None
-    if chat is None:
+def own_chat(service, msg_id, to=None):
+    """The chat of a message the service sent: 404 when it sent none by that id, 409 when it sent
+    one in two chats (ids are per chat) and to doesn't say whose."""
+    chats = store.Service(service).chats_of(msg_id) if str(msg_id).isdigit() else []
+    if to is not None:
+        chats = [chat for chat in chats if chat == str(recipient(service, to).chat_id)]
+    if not chats:
         raise Refused(404, "not_found")
-    return chat
+    if len(chats) > 1:
+        raise Refused(409, "ambiguous", "messages in two chats have this id: name the person in to")
+    return chats[0]
 
 
 def edit(service, msg_id, request, now):
     request = check_object(request)
-    chat = own_chat(service, msg_id)
+    chat = own_chat(service, msg_id, request.get("to"))
     msg_id = int(msg_id)
     with MESSAGE_LOCKS[(chat, msg_id)]:
         kept = read_kept(chat, msg_id) or {"question": "", "media": []}
@@ -361,13 +426,13 @@ def edit(service, msg_id, request, now):
     return {"message_id": msg_id}
 
 
-def delete(service, msg_id):
-    chat = own_chat(service, msg_id)
+def delete(service, msg_id, to=None):
+    chat = own_chat(service, msg_id, to)
     msg_id = int(msg_id)
     with MESSAGE_LOCKS[(chat, msg_id)]:
         call("deleteMessage", chat_id=chat, message_id=msg_id)
         store.live_remove(chat, msg_id)
-        store.Service(service).forget_sent(msg_id)
+        store.Service(service).forget_sent(msg_id, chat)
         kept = read_kept(chat, msg_id)
         if kept:
             jsonfile.write_json(kept_path(chat, msg_id), {**kept, "answer": kept.get("answer") or "deleted"})

@@ -80,7 +80,15 @@ class Service:
             lines = self.presses.read_text().splitlines()
         except FileNotFoundError:
             return []
-        return [json.loads(line) for line in lines if line.strip()]
+        presses = []
+        for line in lines:
+            try:
+                press = json.loads(line) if line.strip() else None
+            except ValueError:
+                press = None  # a line cut off by a full disk or a crash: it's left out, the rest still go
+            if isinstance(press, dict):
+                presses.append(press)
+        return presses
 
     def add_press(self, press, now):
         """Queue a press for the service; its number."""
@@ -137,16 +145,28 @@ class Service:
         def add(sent):
             for old in [m for m, entry in sent.items() if now - entry.get("at", 0) > SENT_FOR]:
                 del sent[old]
-            sent[str(msg_id)] = {"chat": str(chat), "at": now}
+            sent[f"{chat}:{msg_id}"] = {"chat": str(chat), "at": now}  # ids are per chat
         self._edit(self.sent, add)
 
-    def forget_sent(self, msg_id):
-        self._edit(self.sent, lambda sent: sent.pop(str(msg_id), None))
+    def forget_sent(self, msg_id, chat):
+        def drop(sent):
+            sent.pop(f"{chat}:{msg_id}", None)
+            if (sent.get(str(msg_id)) or {}).get("chat") == str(chat):
+                del sent[str(msg_id)]  # as an earlier version kept it
+        self._edit(self.sent, drop)
+
+    def chats_of(self, msg_id):
+        """The chats where this service sent a message by that id (ids are per chat, so maybe two)."""
+        chats = []
+        for key, entry in read_object(self.sent).items():
+            if isinstance(entry, dict) and key.rsplit(":", 1)[-1] == str(msg_id) and entry.get("chat") not in chats:
+                chats.append(entry.get("chat"))
+        return chats
 
     def chat_of(self, msg_id):
-        """The chat of a message this service sent, or None if it sent none by that id."""
-        entry = read_object(self.sent).get(str(msg_id))
-        return entry.get("chat") if isinstance(entry, dict) else None
+        """The chat of a message this service sent, or None if it sent none by that id (or several)."""
+        chats = self.chats_of(msg_id)
+        return chats[0] if len(chats) == 1 else None
 
     def dedupe_get(self, key, now):
         entry = read_object(self.dedupe).get(key)

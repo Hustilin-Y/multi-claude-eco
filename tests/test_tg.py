@@ -385,3 +385,25 @@ def test_a_held_message_is_stamped_once_it_goes_out(tg, people):
 
     assert rich(tg.api.calls[0])["markdown"].startswith(f"while offline\n\n{FOOTER}")
     assert stamps(tg) == [(501, "alice"), (502, "alice")]
+
+
+def test_an_edit_of_a_service_message_with_buttons_is_refused(tg):
+    asks = tg.root / "state" / "asks" / CHAT
+    asks.mkdir(parents=True)
+    (asks / "900.json").write_text(json.dumps({"question": "Print plate 1?", "options": ["Print"], "kind": "service",
+                                               "service": "printer", "buttons": [[{"id": "p", "text": "Print"}]]}))
+
+    done = tg("edit", "900", "Printed!", check=False)
+
+    assert done.returncode != 0 and "service" in done.stderr
+    assert tg.api.calls == []
+
+
+def test_an_edit_of_a_message_whose_kept_question_cant_be_read_is_refused(tg):
+    asks = tg.root / "state" / "asks" / CHAT
+    asks.mkdir(parents=True)
+    (asks / "900.json").write_text('{"kind": "serv')  # cut off
+
+    assert tg("edit", "900", "Printed!", check=False).returncode != 0
+    assert tg("edit", "x9", "Printed!", check=False).returncode != 0
+    assert tg.api.calls == []

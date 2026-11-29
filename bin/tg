@@ -198,7 +198,17 @@ class Tg:
         copy = copyable(take_options(args, ("--copy",))["--copy"])
         if not message_id or not args:
             raise Usage("tg edit MESSAGE_ID [--copy TEXT]... TEXT")
+        if not message_id[0].isdigit():
+            raise Usage("tg edit MESSAGE_ID [--copy TEXT]... TEXT")
         self.need_chat()
+        kept_path = paths.ASKS / str(self.chat) / f"{message_id[0]}.json"
+        kept = jsonfile.read_json(kept_path, None)
+        if kept_path.exists() and not isinstance(kept, dict):  # kept, but whose it is can't be told: nobody's
+            raise TelegramError(f"message {message_id[0]} is a kept question that can't be read; tg doesn't edit it")
+        kind = (kept or {}).get("kind")
+        if kind not in (None, questions.CHECKLIST):  # the router's own question, or an add-in's (a service's)
+            raise TelegramError(f"message {message_id[0]} is a {kind} question with buttons that aren't tg's; "
+                                "tg doesn't edit it")
         markdown = without_highlights(" ".join(args))
         if self.by and ChatHistory(self.chat).sent_by(message_id[0]) == self.by:
             markdown = self.signed(markdown)
