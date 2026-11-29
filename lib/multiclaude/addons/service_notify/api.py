@@ -4,8 +4,8 @@ which the add-in starts from its first on_tick. Every request carries `Authoriza
 
   POST   /v1/messages         send       {"text", "to"?, "buttons"?, "files"?, "silent"?, "dedupe"?,
                                            "expires_in"?, "once"?}  -> {"message_id"[, "duplicate"]}
-  PATCH  /v1/messages/<id>    edit       {"text"?, "buttons"?, "expires_in"?, "once"?} -> {"message_id"}
-  DELETE /v1/messages/<id>    delete     -> {"message_id"}
+  PATCH  /v1/messages/<id>    edit       {"text"?, "buttons"?, "expires_in"?, "once"?, "to"?} -> {"message_id"}
+  DELETE /v1/messages/<id>    delete     ?to=<name> when two chats hold that id     -> {"message_id"}
   GET    /v1/presses?wait=N   the presses waiting, held up to N seconds (at most 25) -> {"presses"}
   GET    /v1/health           -> {"ok", "telegram": "reachable" | "unreachable"}
 
@@ -30,6 +30,8 @@ from multiclaude.log import log
 
 DEFAULT_PORT = 8790
 LOOPBACK = ("127.0.0.1", "::1")
+HOST_RE = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?", re.I)  # what a Host header may name
+REFUSED_LOG_EVERY = 60  # seconds: one log line for the requests refused before their token was known, not one each
 MAX_BODY = 20 * 2**20
 PRESS_FIELDS = ("seq", "message_id", "button_id", "label", "by", "at", "via")  # what a service gets of a press
 MAX_WAIT = 25
@@ -46,6 +48,7 @@ MESSAGE_RE = re.compile(r"/v1/messages/(\d{1,15})")
 _windows = collections.defaultdict(collections.deque)  # (service, kind) -> the times of recent calls
 _polls = collections.Counter()  # service -> long-polls held now
 _counts_lock = threading.Lock()
+_refused_logged = [0.0]  # when a request refused before its token was known was last logged
 _sends = threading.BoundedSemaphore(MAX_SENDS)
 
 
@@ -159,6 +162,7 @@ def handler_for(listener):
             started, route = time.monotonic(), urllib.parse.urlsplit(self.path)
             service, sizes, self.body_read = None, "", False
             try:
+                self.checked_headers()
                 self.length()
                 service = self.service()
                 status, answer, sizes = self.route(method, route, service)
@@ -170,12 +174,22 @@ def handler_for(listener):
             except Exception:
                 log(f"service-notify: {method} {route.path} failed:\n{traceback.format_exc().rstrip()}")
                 status, answer = 500, {"error": "internal"}
-            if not self.body_read and (self.headers.get("Content-Length") or "0") != "0":
+            if not self.body_read and ((self.headers.get("Content-Length") or "0") != "0"
+                                       or self.headers.get("Transfer-Encoding")):
                 self.close_connection = True  # a body left unread would be taken for the next request
-            self.answer(status, answer)
-            if status != 200 or method != "GET" or sizes:  # not a health check, or a long-poll that brought nothing
+            if logged(status, method, sizes, service):  # logged before the answer, so it's there once the service has it
                 ms = round((time.monotonic() - started) * 1000)
                 log(f"service-notify: {service or '?'} {method} {route.path} {status} {ms}ms{sizes}")
+            self.answer(status, answer)
+
+        def checked_headers(self):
+            """A request a browser could be made to send isn't taken: one for another host (a DNS name
+            pointed at 127.0.0.1), or a chunked body, which this server doesn't read."""
+            host = self.headers.get("Host")
+            if host is not None and not HOST_RE.fullmatch(host.strip()):
+                raise messages.Refused(421, "wrong_host")
+            if self.headers.get("Transfer-Encoding"):
+                raise messages.Refused(411, "length_required", "send the body with a Content-Length")
 
         def service(self):
             header = self.headers.get("Authorization") or ""
@@ -215,7 +229,8 @@ def handler_for(listener):
                 request = self.body() if method == "PATCH" else None
                 if method == "PATCH":
                     return 200, messages.edit(service, message[1], request, now), sizes_of(request)
-                return 200, messages.delete(service, message[1]), ""
+                to = urllib.parse.parse_qs(route.query).get("to", [None])[0]
+                return 200, messages.delete(service, message[1], to), ""
             raise messages.Refused(404, "not_found")
 
         def limit(self, service, kind, now):
@@ -264,6 +279,20 @@ def handler_for(listener):
             self.wfile.write(body)
 
     return Handler
+
+
+def logged(status, method, sizes, service):
+    """Whether a request gets its log line: not a health check or a long-poll that brought nothing,
+    and of the requests refused before their token was known (a wrong token or host, a chunked
+    body), one a minute: anyone on the machine, or a web page it opens, can send those."""
+    if service is None:
+        now = time.monotonic()
+        with _counts_lock:
+            if now - _refused_logged[0] < REFUSED_LOG_EVERY and _refused_logged[0]:
+                return False
+            _refused_logged[0] = now
+        return True
+    return status != 200 or method != "GET" or bool(sizes)
 
 
 def sizes_of(request):

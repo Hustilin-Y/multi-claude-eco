@@ -2,6 +2,7 @@
 never reach an assistant: each becomes a press queued for the service, which takes it with a
 long-poll. And what the router does by itself: take the buttons off a message past its expiry,
 and drop a press the service didn't take within 2 minutes, telling the owner nothing was done."""
+import os
 import threading
 import traceback
 
@@ -12,8 +13,11 @@ from multiclaude.log import log
 EXPIRED = "⌛ Expired: nothing was done."
 EXPIRED_AFTER_USE = "⌛ Expired."  # buttons that stay may have been pressed before, so "nothing" would be wrong
 MISSED = "⚠️ {service} didn't pick this up in time: nothing was done."
+LOST = "⚠️ This couldn't be passed on to {service}: nothing was done."
+RETRY_FIRST, RETRY_MOST = 10, 3600  # seconds before trying again a take-off Telegram refused, doubling
 _WAKES = {}
 _WAKES_LOCK = threading.Lock()
+_retries = {}  # (chat, message id) -> (tries, when to try next, the expiry they were for): failed take-offs
 
 
 def wake(service):
@@ -67,7 +71,7 @@ def press_from_app(user, service, message_id, index, now):
     """A press on button index of service's message message_id, made in the Mini App by user (a router
     add-in calls this for the person whose page asked, never for anyone else). The same checks as a
     tap, under the message's lock, and the Telegram message shows it. None when queued, else why not:
-    "unknown", "other_service", "no_button", "answered" or "expired". The button ids stay here."""
+    "unknown", "other_service", "no_button", "answered", "expired" or "lost" (it couldn't be queued). The button ids stay here."""
     chat, msg_id = str(user.chat_id), int(message_id)
     with messages.MESSAGE_LOCKS[(chat, msg_id)]:
         reason, _ = queue_press(user, chat, msg_id, lambda kept: int(index), now, "miniapp", service)
@@ -103,10 +107,19 @@ def queue_press(user, chat, msg_id, pick, now, via, expected=None):
         expire(chat, msg_id, kept)
         return "expired", service
     button = buttons[n]
-    store.Service(service).add_press({"chat": chat, "message_id": msg_id, "button_id": button["id"],
-                                      "label": button["text"], "by": user.name, "at": now, "via": via}, now)
-    if once:
+    if once:  # answered first: if keeping that fails, no press goes, rather than one a second tap repeats
         mark(chat, msg_id, kept, n)
+    try:
+        store.Service(service).add_press({"chat": chat, "message_id": msg_id, "button_id": button["id"],
+                                          "label": button["text"], "by": user.name, "at": now, "via": via}, now)
+    except Exception:
+        log(f"{user.name}: a press on {service}'s message {msg_id} couldn't be queued:\n{traceback.format_exc().rstrip()}")
+        try:
+            messages.take_buttons_off(chat, msg_id, LOST.format(service=service))
+        except messages.Refused as e:
+            log(f"{user.name}: can't say so on {service}'s message {msg_id}: {e}")
+        return "lost", service
+    if once:
         shown = pending(button["text"]) + (" (Mini App)" if via == "miniapp" else "")
         try:
             messages.take_buttons_off(chat, msg_id, shown)
@@ -133,21 +146,39 @@ def notify(service):
 def sweep(now):
     """Take the buttons off expired messages, and drop the presses no service took in time."""
     for chat, msg_id in store.live_due(now):
+        tries, next_try, expired_at = _retries.get((chat, msg_id), (0, 0, None))
+        expires = (messages.read_kept(chat, msg_id) or {}).get("expires")
+        if expired_at != expires:  # new buttons since the last refusal: their take-off waits afresh
+            tries, next_try = 0, 0
+        if now < next_try:
+            continue
+        keep_fresh(chat, msg_id)
         try:
             with messages.MESSAGE_LOCKS[(chat, msg_id)]:
                 kept = messages.read_kept(chat, msg_id)
                 if not kept:
                     store.live_remove(chat, msg_id)
                 elif kept.get("expires", 0) >= now:
+                    _retries.pop((chat, msg_id), None)
                     continue  # given new buttons meanwhile
                 elif kept.get("answer") is None or not kept.get("once", True) and kept.get("answer") != "expired":
                     expire(chat, msg_id, kept)
                 else:  # pressed (or expired) already, but its buttons' edit didn't go through
                     messages.take_keyboard_off(chat, msg_id)
-        except messages.Refused as e:
-            log(f"service-notify: message {msg_id}'s buttons stay for the next sweep: {e}")
+        except Exception as e:  # Telegram's refusal, or a file that can't be written: the next message still goes
+            wait = min(RETRY_MOST, RETRY_FIRST * 2 ** tries)
+            _retries[(chat, msg_id)] = (tries + 1, now + wait, expires)
+            why = e if isinstance(e, messages.Refused) else repr(e)
+            log(f"service-notify: message {msg_id}'s buttons stay; tried again in {wait} s: {why}")
+        else:
+            _retries.pop((chat, msg_id), None)
     for service in services():
-        for press in store.Service(service).drop_stale(now):
+        try:
+            stale = store.Service(service).drop_stale(now)
+        except Exception as e:
+            log(f"service {service}: can't look at its waiting presses: {e!r}")
+            continue
+        for press in stale:
             chat, msg_id = press.get("chat"), press.get("message_id")
             log(f"service {service}: a press on message {msg_id} wasn't taken in time; dropped")
             with messages.MESSAGE_LOCKS[(chat, msg_id)]:
@@ -161,6 +192,15 @@ def sweep(now):
                                   reply_markup=messages.keyboard(rows, kept.get("gen", 0)))
                 except messages.Refused as e:
                     log(f"service {service}: can't tell the owner a press on message {msg_id} was dropped: {e}")
+
+
+def keep_fresh(chat, msg_id):
+    """Touch a live message's kept file, so the month-old questions' clean-up (questions.save) never
+    takes it while its buttons may still show: a tap on one with no kept file reaches an assistant."""
+    try:
+        os.utime(messages.kept_path(chat, msg_id))
+    except OSError:
+        pass
 
 
 def services():

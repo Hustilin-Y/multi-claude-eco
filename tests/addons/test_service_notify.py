@@ -513,7 +513,7 @@ def test_expired_buttons_whose_edit_fails_are_tried_again(r, desk, svc, taps):
     taps.sweep(601)
     assert svc.store.live_all() == [(ALICE_CHAT, 901)]
     r.results.pop("editMessageText")
-    taps.sweep(602)
+    taps.sweep(612)  # after the wait a refused take-off has before its next try
 
     assert shown(r.api_calls[-1][1]) == "Print?\n\n⌛ Expired: nothing was done."
     assert svc.store.live_all() == []
@@ -690,7 +690,7 @@ def raw_request(port, text):
 
 def test_a_long_poll_whose_service_went_away_leaves_the_press_for_the_next(r, desk, svc, http):
     http.call("POST", "/v1/messages", {"text": "Print?", "buttons": PRINT})
-    gone = raw_request(http.listener.port, f"GET /v1/presses?wait=5 HTTP/1.1\r\nHost: x\r\n"
+    gone = raw_request(http.listener.port, f"GET /v1/presses?wait=5 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                                            f"Authorization: Bearer {http.token}\r\n\r\n")
     deadline = time.monotonic() + 3
     while http.api.polls("printer") < 1 and time.monotonic() < deadline:
@@ -707,7 +707,7 @@ def test_a_long_poll_whose_service_went_away_leaves_the_press_for_the_next(r, de
 
 
 def test_a_negative_content_length_is_400(http):
-    sock = raw_request(http.listener.port, f"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n"
+    sock = raw_request(http.listener.port, f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n"
                                            f"Authorization: Bearer {http.token}\r\n\r\n")
     assert sock.recv(100).startswith(b"HTTP/1.1 400")
     sock.close()
@@ -883,13 +883,22 @@ def test_teardown_takes_the_buttons_off_every_live_message(tmp_path, bot_api):
     assert read_json(root / "state" / "service-notify" / "live.json") == {}
 
 
-def test_teardown_with_telegram_out_of_reach_still_ends_well(tmp_path):
+def test_teardown_that_cant_take_buttons_off_fails_so_the_add_in_stays_on(tmp_path):
+    """With buttons still showing, the add-in stays on (assistant addon disable leaves it on when its
+    teardown fails) and its sweep keeps the kept file fresh and tries again: turned off, nothing
+    would, and a tap there once the month-old clean-up took the file would reach an assistant."""
     root = tmp_path / "assistant"
     write_json(root / "state" / "service-notify" / "live.json", {f"{ALICE_CHAT}:901": 9e9})
+    write_json(root / "state" / "asks" / ALICE_CHAT / "901.json",
+               {"question": "Print?", "options": ["Print"], "kind": "service", "service": "printer",
+                "buttons": [[{"id": "p", "text": "Print"}]], "once": True, "expires": 9e9, "media": []})
     env = {**os.environ, "ASSISTANT_ROOT": str(root), "TELEGRAM_STATE_DIR": str(tmp_path),
-           "TG_API_BASE": "http://127.0.0.1:9"}
+           "TG_API_BASE": "http://127.0.0.1:9", "TG_CONNECT_WITHIN": "1"}
 
-    assert run_script("teardown", env=env)[0] == 0
+    status, _, err = run_script("teardown", env=env)
+
+    assert status != 0 and "1 message" in err
+    assert read_json(root / "state" / "service-notify" / "live.json") == {f"{ALICE_CHAT}:901": 9e9}
 
 
 # --- the Python client -------------------------------------------------------------------------
@@ -1091,3 +1100,268 @@ def test_presses_api_hands_over_via(r, desk, svc, taps):
     [press] = [p for p in svc.store.Service("printer").take_presses(time.time())]
     assert press["via"] == "miniapp"
     assert "via" in api.PRESS_FIELDS
+
+
+# --- follow-ups from the review before the first PR -----------------------------------------------
+
+def test_two_people_with_the_same_message_id_each_keep_their_own(r, svc):
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "service_notify": {"services": {"printer": {"to": ["bob"]}}}})
+    r.results["sendRichMessage"] = {"message_id": 950}  # ids are per chat: both chats may have a 950
+    svc.messages.send("printer", {"text": "To Alice"}, 0)
+    svc.messages.send("printer", {"text": "To Bob", "to": "bob"}, 0)
+
+    assert refused(svc.messages.edit, "printer", "950", {"text": "x"}, 1).status == 409
+    svc.messages.edit("printer", "950", {"text": "Bob's, edited", "to": "bob"}, 1)
+    svc.messages.edit("printer", "950", {"text": "Alice's, edited", "to": "alice"}, 1)
+
+    edits = [(p["chat_id"], shown(p)) for m, p in r.api_calls if m == "editMessageText"]
+    assert edits == [(BOB_CHAT, "Bob's, edited"), (ALICE_CHAT, "Alice's, edited")]
+
+
+def test_a_message_sent_before_the_per_chat_record_is_still_the_services(r, svc):
+    service = svc.store.Service("printer")
+    write_json(service.sent, {"901": {"chat": ALICE_CHAT, "at": 0}})  # as an earlier version kept it
+
+    assert service.chat_of(901) == ALICE_CHAT
+
+
+def test_expired_buttons_that_keep_failing_are_tried_less_and_less_often(r, desk, svc, taps):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "expires_in": 600}, 0)
+    r.results["editMessageText"] = r.telegram.TelegramError("Bad Gateway")
+    path = r.paths.ASKS / ALICE_CHAT / "901.json"
+    os.utime(path, (0, 0))
+
+    tried = []
+    for now in (601, 605, 612, 620, 633):
+        before = len(r.api_calls)
+        taps.sweep(now)
+        tried.append(len(r.api_calls) > before)
+
+    assert tried == [True, False, True, False, True]
+    assert path.stat().st_mtime > 1000  # kept fresh, so the month-old questions' clean-up never takes it while it's live
+
+
+def test_a_tap_whose_answer_cant_be_kept_queues_no_press(r, desk, svc, taps, monkeypatch):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT}, 0)
+
+    def full_disk(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(taps, "mark", full_disk)
+    tap(r, desk, "Print plate 1", 0, 10)
+
+    assert presses(svc) == []
+
+
+def test_two_sends_with_the_same_dedupe_key_at_once_go_out_once(r, svc, monkeypatch):
+    bot = r.telegram.bot()
+    real, first, calls = bot.call, threading.Event(), []
+
+    def slow(method, files=None, **params):
+        if method == "sendRichMessage":
+            calls.append(method)
+            first.wait(1)  # the first send is still on its way when the second comes
+        return real(method, files=files, **params)
+    monkeypatch.setattr(bot, "call", slow)
+    threads = [threading.Thread(target=svc.messages.send, args=("printer", {"text": "Started", "dedupe": "job42"}, 0))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    first.set()
+    for thread in threads:
+        thread.join()
+
+    assert calls == ["sendRichMessage"]
+
+
+def test_a_flood_of_wrong_tokens_leaves_one_log_line_a_minute(http, capsys):
+    for _ in range(5):
+        assert http.call("GET", "/v1/health", token="wrong")[0] == 401
+
+    assert len([line for line in capsys.readouterr().err.splitlines() if " 401 " in line]) == 1
+
+
+def test_a_chunked_body_is_refused_and_the_connection_closed(http):
+    sock = socket.create_connection(("127.0.0.1", http.listener.port), timeout=5)
+    sock.sendall((f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {http.token}\r\n"
+                  "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").encode())
+    answer = b""
+    while chunk := sock.recv(4096):
+        answer += chunk
+    sock.close()
+
+    assert answer.startswith(b"HTTP/1.1 411")
+
+
+def test_a_request_for_another_host_is_refused(http):
+    status, answer = http.call("GET", "/v1/health", headers={"Host": "printer.example:8790"})
+
+    assert (status, answer["error"]) == (421, "wrong_host")
+
+
+def test_a_presses_file_with_a_broken_line_still_hands_over_the_rest(svc):
+    service = svc.store.Service("printer")
+    service.add_press({"button_id": "a", "chat": ALICE_CHAT, "message_id": 901}, 10)
+    with open(service.presses, "a") as f:
+        f.write("{broken\n")
+    service.add_press({"button_id": "b", "chat": ALICE_CHAT, "message_id": 901}, 11)
+
+    assert [p["button_id"] for p in service.take_presses(12)] == ["a", "b"]
+    assert service.drop_stale(500) == []
+
+
+def test_the_locks_of_messages_go_once_nobody_holds_them(r, desk, svc, taps):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT}, 0)
+    tap(r, desk, "Print plate 1", 0, 10)
+    taps.sweep(10)
+
+    assert len(svc.messages.MESSAGE_LOCKS) == 0
+
+
+def test_the_client_names_whose_message_when_two_chats_have_its_id(r, http, client):
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "service_notify": {"services": {"printer": {"to": ["bob"]}}}})
+    r.results["sendRichMessage"] = {"message_id": 950}
+    svc = client.Service(f"http://127.0.0.1:{http.listener.port}", http.token)
+    svc.send("To Alice")
+    svc.send("To Bob", to="bob")
+
+    with pytest.raises(client.ServiceError) as e:
+        svc.delete(950)
+    assert e.value.code == "ambiguous"
+    svc.edit(950, "Bob's, edited", to="bob")
+    svc.delete(950, to="alice")
+
+    assert [(m, p["chat_id"]) for m, p in r.api_calls if m in ("editMessageText", "deleteMessage")] == [
+        ("editMessageText", BOB_CHAT), ("deleteMessage", ALICE_CHAT)]
+
+
+def test_refusals_before_the_token_is_known_share_one_log_line_a_minute(http, capsys):
+    http.call("GET", "/v1/health", token="wrong")
+    http.call("GET", "/v1/health", headers={"Host": "rebound.example"})
+    http.call("GET", "/v1/health", headers={"Host": "rebound.example:8790"})
+
+    assert len([line for line in capsys.readouterr().err.splitlines() if "service-notify: ? " in line]) == 1
+
+
+@pytest.mark.parametrize("host", ["localhost:8790", "127.0.0.1", "[::1]:8790", "LOCALHOST"])
+def test_the_loopbacks_own_names_are_taken_as_the_host(http, host):
+    assert http.call("GET", "/v1/health", headers={"Host": host})[0] == 200
+
+
+def test_a_request_with_no_host_is_taken(http):
+    sock = socket.create_connection(("127.0.0.1", http.listener.port), timeout=5)
+    sock.sendall(f"GET /v1/health HTTP/1.0\r\nAuthorization: Bearer {http.token}\r\n\r\n".encode())
+    assert sock.recv(100).startswith(b"HTTP/1.1 200")
+    sock.close()
+
+
+def test_new_buttons_start_the_take_off_waits_afresh(r, desk, svc, taps):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "expires_in": 600}, 0)
+    r.results["editMessageText"] = r.telegram.TelegramError("Bad Gateway")
+    taps.sweep(601)
+    taps.sweep(612)  # two refusals: the next try waits until 632
+    r.results.pop("editMessageText")
+    svc.messages.edit("printer", 901, {"buttons": PRINT, "expires_in": 5}, 620)
+
+    before = len(r.api_calls)
+    taps.sweep(626)  # the new buttons expired: tried at once, not at 632, 20 s after the last refusal
+
+    assert len(r.api_calls) > before and svc.store.live_all() == []
+
+
+def test_a_press_that_cant_be_queued_says_so_on_the_message(r, desk, svc, taps, monkeypatch):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT}, 0)
+
+    def full_disk(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(svc.store.Service, "add_press", full_disk)
+    tap(r, desk, "Print plate 1", 0, 10)
+
+    method, params = r.api_calls[-1]
+    assert method == "editMessageText" and "nothing was done" in shown(params)
+    assert params["reply_markup"] == {"inline_keyboard": []}
+
+
+def test_a_send_waiting_too_long_for_its_dedupe_key_is_told_to_come_back(r, svc, monkeypatch):
+    monkeypatch.setattr(svc.messages, "DEDUPE_WAIT", 0.1)
+    key = ("printer", "job42")
+    svc.messages.DEDUPE_LOCKS.acquire(key)  # a send with that key still on its way
+    try:
+        error = refused(svc.messages.send, "printer", {"text": "Started", "dedupe": "job42"}, 0)
+    finally:
+        svc.messages.DEDUPE_LOCKS.release(key)
+
+    assert (error.status, error.code) == (429, "rate_limited") and error.retry_after
+    assert len(svc.messages.DEDUPE_LOCKS) == 0
+
+
+def test_a_lock_map_keeps_one_lock_per_key_while_held_and_none_after(svc):
+    locks, order = svc.messages.LockMap(), []
+    held = threading.Event()
+
+    def holder():
+        with locks["k"]:
+            held.set()
+            order.append("first in")
+            while locks._users.get("k", 0) < 2:  # the second is waiting on the same lock
+                pass
+            order.append("first out")
+
+    def waiter():
+        held.wait(2)
+        with locks["k"]:
+            order.append("second in")
+
+    threads = [threading.Thread(target=holder), threading.Thread(target=waiter)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert order == ["first in", "first out", "second in"] and len(locks) == 0
+
+
+def test_a_legacy_sent_record_is_forgotten_only_for_its_own_chat(svc):
+    service = svc.store.Service("printer")
+    write_json(service.sent, {"901": {"chat": ALICE_CHAT, "at": 0}})
+
+    service.forget_sent(901, BOB_CHAT)
+    assert service.chat_of(901) == ALICE_CHAT
+    service.forget_sent(901, ALICE_CHAT)
+    assert service.chat_of(901) is None
+
+
+def test_an_edit_naming_someone_whose_chat_has_no_such_message_is_404(r, svc):
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "service_notify": {"services": {"printer": {"to": ["bob"]}}}})
+    svc.messages.send("printer", {"text": "To Alice"}, 0)
+
+    assert refused(svc.messages.edit, "printer", "901", {"text": "x", "to": "bob"}, 1).status == 404
+
+
+def test_a_sweep_goes_on_past_a_message_it_cant_handle(r, desk, svc, taps, monkeypatch):
+    svc.messages.send("printer", {"text": "First?", "buttons": PRINT, "expires_in": 600}, 0)   # 901
+    svc.messages.send("printer", {"text": "Second?", "buttons": PRINT, "expires_in": 600}, 0)  # 903
+    real_mark = taps.mark
+
+    def mark(chat, msg_id, kept, answer):
+        if msg_id == 901:
+            raise OSError("disk full")
+        real_mark(chat, msg_id, kept, answer)
+    monkeypatch.setattr(taps, "mark", mark)
+
+    taps.sweep(601)
+
+    assert (ALICE_CHAT, 903) not in svc.store.live_all()  # the second came off all the same
+    assert kept(r, 903)["answer"] == "expired"
+
+
+def test_a_send_whose_buttons_couldnt_be_kept_is_still_the_one_for_its_dedupe_key(r, svc, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(svc.messages.questions, "save", broken)
+
+    error = refused(svc.messages.send, "printer", {"text": "Print?", "buttons": PRINT, "dedupe": "job42"}, 0)
+    again = svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "dedupe": "job42"}, 5)
+
+    assert (error.code, error.message_id) == ("not_kept", 901)
+    assert again == {"message_id": 901, "duplicate": True}
+    assert [m for m, _ in r.api_calls] == ["sendRichMessage"]
