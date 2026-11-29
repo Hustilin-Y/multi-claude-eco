@@ -2,6 +2,7 @@
 side is tested in relay/test/panel.test.js, how the page words things in relay/test/format.test.js and
 its sparklines in relay/test/sparkline.test.js."""
 import json
+import re
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from conftest import ALICE_CHAT, BOB_CHAT, CRONTAB, TOKEN, last_snapshot, read_json, signed, tap, write_json
+from conftest import ALICE_CHAT, BOB_CHAT, CRONTAB, REPO, TOKEN, last_snapshot, read_json, signed, tap, write_json
 
 PAUSED = "#⏸ "  # cronjobs.PAUSED
 
@@ -66,7 +67,7 @@ def test_opening_the_panel_puts_a_snapshot_then_another_with_the_servers_checked
     assert first["mcp"]["checking"] and not second["mcp"]["checking"]
     assert [(s["name"], s["health"]) for s in second["mcp"]["servers"]] == [("google", "ok"), ("maps", "auth")]
     assert second["answer"] == {"id": "t-refresh", "ok": True, "text": ""}
-    assert second["person"] == {"display": "Alice", "timezone": "UTC"}
+    assert second["person"] == {"display": "Alice", "timezone": "UTC", "language": None}
     assert (second["bot"], second["addons"]) == ("Claude", [])
     assert second["usage"]["plan"] == [{"label": "5-hour", "used": 12.0, "resets": 1_791_540_000.0}]
     assert second["claude"]["models"] == ["opus", "sonnet", "haiku", "fable"]
@@ -295,7 +296,7 @@ def test_a_setting_is_saved_in_the_persons_own_entry(r, panel):
     assert last_snapshot(r)["answer"] == {"id": "t-setting", "ok": True, "text": "Saved."}
 
 
-@pytest.mark.parametrize("field, value", [("timezone", "Mars/Olympus"), ("display", " "), ("role", "owner"),
+@pytest.mark.parametrize("field, value", [("timezone", "Mars/Olympus"), ("display", " "), ("role", "owner"), ("language", "de"),
                                           ("quiet_hours", "00:00-09:00"), ("restore_model", True)])  # add-ins off
 def test_a_setting_it_cant_take_is_refused_and_says_why(r, panel, field, value):
     before = read_json(r.paths.USERS)
@@ -303,6 +304,22 @@ def test_a_setting_it_cant_take_is_refused_and_says_why(r, panel, field, value):
     assert read_json(r.paths.USERS) == before
     answer = last_snapshot(r)["answer"]
     assert not answer["ok"] and answer["text"]
+
+
+def test_the_panels_language_is_saved_and_shown_and_cleared(r, panel):
+    tap(panel, "setting", field="language", value="uk")
+    assert read_json(r.paths.USERS)["alice"]["language"] == "uk"
+    assert last_snapshot(r)["person"]["language"] == "uk"
+
+    tap(panel, "setting", field="language", value="")  # back to what Telegram says
+    assert "language" not in read_json(r.paths.USERS)["alice"]
+    assert last_snapshot(r)["person"]["language"] is None
+
+
+def test_the_router_takes_the_languages_the_page_has(r, panel):
+    page = (REPO / "relay" / "public" / "app" / "i18n.js").read_text()
+    listed = re.search(r'export const LANGUAGES = \[([^\]]*)\]', page)[1]
+    assert tuple(re.findall(r'"(\w+)"', listed)) == r.panel_module.LANGUAGES
 
 
 def switches(desk):

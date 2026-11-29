@@ -3,8 +3,10 @@
  * the VM keeps current by itself, and sends each tap to the VM through the relay's queue
  * (src/panel.js; the VM's side is lib/multiclaude/router/panel.py). Opening it is one read. After a
  * tap it reads again, and the relay holds that read until the VM puts the snapshot with the answer.
+ * Its words are in i18n.js, in the language the person chose in Profile or else Telegram's.
  */
 import { duration, moment, outcomeOf, runFacts, size, tallyText } from "./format.js";
+import { LANGUAGES, fromTelegram, has, lang, locale, setLang, t } from "./i18n.js";
 import { heightOf, peak, sparklinePath, stepAt, stepEnd } from "./sparkline.js";
 
 const tg = window.Telegram?.WebApp;
@@ -19,10 +21,9 @@ const DISPLAY_MAX = 40;
 const RUNS_FIRST = 10;           // job runs listed before "Show older runs"
 const MODEL_NAMES = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
 const KEEP_KEY = "keep-switches";  // this phone's Keep after restarts switch, in localStorage
+const LANGUAGE_KEY = "language";   // the language last chosen on this phone, in localStorage
 const DEFAULT_QUIET_HOURS = "00:00-09:00";
-const UNSIGNED_NOTICE = "Telegram didn't say who opened this page, so it can't show your settings. "
-  + "Open it with the Panel button or /config in your chat with the bot.";
-const NAMELESS_BOT = "the bot";  // until the first snapshot says the bot's name
+const SAVED = "Saved.";          // the router's answer to a setting, shown in the page's language
 const SAMPLE_STALE = 15 * 60;    // s: a machine sample this old means sampling, the router or the VM has stopped
 const SPARK_WIDTH = 300;         // the sparklines' own units: the SVG stretches to the row
 const SPARK_HEIGHT = 36;
@@ -47,8 +48,10 @@ class Unsigned extends Error {}
 start();
 
 async function start() {
+  setLang(storedLanguage() || telegramLanguage());
+  showWords();
   if (!tg?.initData) {
-    showNotice(`${UNSIGNED_NOTICE}\n\n${launchDetails()}`);
+    showNotice(`${t("unsigned")}\n\n${launchDetails()}`);
     showStatus("");
     return;
   }
@@ -68,9 +71,30 @@ async function start() {
   if (!snapshot || serversStale()) tap("refresh");
 }
 
+/* The language Telegram says the person uses, until they choose one in Profile. */
+function telegramLanguage() {
+  return fromTelegram(tg?.initDataUnsafe?.user?.language_code);
+}
+
+/* The page's language: the one they chose (or are choosing), else the one last chosen on this
+ * device, else Telegram's. */
+function chooseLanguage() {
+  const chosen = expected(snapshot.person.language, settingPick("language"));
+  if (chosen) storeLanguage(chosen);
+  const before = lang();
+  setLang(chosen || storedLanguage() || telegramLanguage());
+  if (lang() !== before) showWords();
+}
+
+/* The words of the page itself, outside the sections: its title, the status line, the home screen button. */
+function showWords() {
+  document.title = t("title");
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+}
+
 /* What the bot is called, as the VM's snapshot says. */
 function botName() {
-  return snapshot?.bot || NAMELESS_BOT;
+  return snapshot?.bot || t("bot.nameless");
 }
 
 function capitalized(text) {
@@ -144,22 +168,22 @@ function settle() {
       waiting.delete(id);
       if (id === answer.id) break;
     }
-    if (answer.text) toast(answer.text, answer.ok);
+    if (answer.text) toast(answer.text === SAVED ? t("answer.saved") : answer.text, answer.ok);
     tg.HapticFeedback?.notificationOccurred(answer.ok ? "success" : "error");
   }
   for (const [id, sent] of waiting) {
     if (Date.now() - sent.since > ANSWER_WITHIN) {
       waiting.delete(id);
-      toast("The VM hasn't answered yet, maybe it's offline. It's done once the VM is back.", false);
+      toast(t("relay.unanswered"), false);
     }
   }
 }
 
 function failed(error) {
   if (error instanceof Unsigned) {
-    showNotice("Telegram's signature on this panel didn't check out, or it's over a day old. Close the panel and open it again.");
+    showNotice(t("relay.badSignature"));
   } else {
-    showStatus("Can't reach the relay. Check your connection.");
+    showStatus(t("relay.unreachable"));
   }
 }
 
@@ -184,16 +208,17 @@ function pausePick(job) {
 
 function render() {
   if (!snapshot) return;
+  chooseLanguage();
   showStatus(statusLine());
-  section("claude", "Claude", claudeRows(), switchingNote());
-  section("usage", "Usage", usageRows(), "");
+  section("claude", t("sec.claude"), claudeRows(), switchingNote());
+  section("usage", t("sec.usage"), usageRows(), "");
   machineSections();
-  section("jobs", "Scheduled jobs", jobRows(), jobsNote());
-  if (snapshot.activity) section("activity", "Activity", activityRows(), activityNote());
-  section("mcp", "MCP servers", serverRows(), serversNote());
-  section("extensions", "Plugins & skills", extensionRows(), extensionsNote());
-  section("profile", "Profile", profileRows(), profileNote());
-  if (addonOn("quiet-hours")) section("quiet", "Quiet hours", quietRows(), quietNote());
+  section("jobs", t("sec.jobs"), jobRows(), jobsNote());
+  if (snapshot.activity) section("activity", t("sec.activity"), activityRows(), activityNote());
+  section("mcp", t("sec.mcp"), serverRows(), serversNote());
+  section("extensions", t("sec.extensions"), extensionRows(), extensionsNote());
+  section("profile", t("sec.profile"), profileRows(), profileNote());
+  if (addonOn("quiet-hours")) section("quiet", t("sec.quiet"), quietRows(), quietNote());
   else document.getElementById("quiet")?.remove();
 }
 
@@ -203,18 +228,22 @@ function addonOn(name) {
 }
 
 function statusLine() {
-  return waiting.size ? "Updating…" : "";
+  return waiting.size ? t("status.updating") : "";
 }
 
-/* A section with its rows, left alone while something in it has the focus (a name being typed). */
+/* A section with its rows, left alone while something is typed or picked in it (a name, an open
+ * picker, which gives up the focus once it's chosen); a button tapped in it keeps the focus, and
+ * its section is drawn again all the same (a language changes every row). */
 function section(id, title, rows, footnote) {
   let node = document.getElementById(id);
   if (!node) {
-    node = el("section", { id }, el("h2", {}, title), el("div", { className: "card" }), el("p", { className: "footnote" }));
+    node = el("section", { id }, el("h2", {}), el("div", { className: "card" }), el("p", { className: "footnote" }));
     document.getElementById("sections").append(node);
   }
-  const [, card, foot] = node.children;
-  if (!card.contains(document.activeElement)) card.replaceChildren(...rows);
+  const [heading, card, foot] = node.children;
+  heading.textContent = title;
+  const typing = card.contains(document.activeElement) && document.activeElement.matches("input.field, textarea, select");
+  if (!typing) card.replaceChildren(...rows);
   foot.textContent = footnote;
 }
 
@@ -223,13 +252,12 @@ function claudeRows() {
   const model = shownSwitch("model", claude.current_model);
   const effort = shownSwitch("effort", claude.effort);
   return [
-    el("div", { className: "row stack" }, el("span", {}, "Model"),
+    el("div", { className: "row stack" }, el("span", {}, t("claude.model")),
       segmented(claude.models, model, (m) => askSwitch("model", m, model), modelName)),
-    el("div", { className: "row stack" }, el("span", {}, "Effort"),
+    el("div", { className: "row stack" }, el("span", {}, t("claude.effort")),
       segmented(claude.efforts, effort, (e) => askSwitch("effort", e, effort), (e) => e)),
     el("div", { className: "row" },
-      el("span", { className: "label" }, "Keep after restarts",
-        el("span", { className: "sub" }, "off: like /model opus · on: like /model opus default")),
+      el("span", { className: "label" }, t("claude.keep"), el("span", { className: "sub" }, t("claude.keepSub"))),
       toggle(keep, keepAfterRestarts)),
     addonOn("model-fallback") ? restoreModelRow() : null,
     el("div", { className: "row" }, el("span", { className: "note" }, nowLine(claude))),
@@ -238,22 +266,27 @@ function claudeRows() {
 
 function restoreModelRow() {
   return el("div", { className: "row" },
-    el("span", { className: "label" }, "Back to my model", el("span", { className: "sub" }, "after a safety filter switches it")),
+    el("span", { className: "label" }, t("claude.restore"), el("span", { className: "sub" }, t("claude.restoreSub"))),
     toggle(Boolean(expected(snapshot.person.restore_model, settingPick("restore_model"))), (on) => setting("restore_model", on)));
 }
 
 function nowLine(claude) {
-  const now = claude.model ? `${claude.model}${claude.effort ? `, ${claude.effort} effort` : ""}` : "not known yet";
-  const asleep = claude.asleep ? " Asleep while idle: it wakes up with your next message." : "";
-  return `Now ${now}. After a restart: ${afterRestart(claude)}.${asleep}`;
+  const current = claude.model ? withEffort(claude.model, claude.effort, false) : t("claude.unknown");
+  const line = t("claude.now", { now: current, after: afterRestart(claude) });
+  return claude.asleep ? `${line} ${t("claude.asleep")}` : line;
+}
+
+/* "Opus 5.5, high effort"; without an effort, the model alone, or "default effort" after a restart. */
+function withEffort(model, effort, saysDefault) {
+  if (effort) return t("claude.withEffort", { model, effort });
+  return saysDefault ? t("claude.withDefaultEffort", { model }) : model;
 }
 
 /* Their own saved model and effort, else the VM's default, else Claude Code's own. */
 function afterRestart(claude) {
   const model = claude.saved_model ? modelName(claude.saved_model)
-    : `Default (${claude.shared_model ? modelName(claude.shared_model) : "recommended"})`;
-  const effort = claude.saved_effort || claude.shared_effort;
-  return `${model}, ${effort ? `${effort} effort` : "default effort"}`;
+    : t("claude.default", { model: claude.shared_model ? modelName(claude.shared_model) : t("claude.recommended") });
+  return withEffort(model, claude.saved_effort || claude.shared_effort, true);
 }
 
 function modelName(model) {
@@ -293,58 +326,69 @@ function shownSwitch(setting, actual) {
 }
 
 function switchingNote() {
-  const pending = Object.entries(switching).map(([setting, { target }]) => `${setting} to ${target}`);
-  if (pending.length) return `Switching ${pending.join(" and ")} once ${botName()} finishes what it's doing.`;
-  return "Set the switch first, then tap a model or effort.";
+  const pending = Object.entries(switching)
+    .map(([setting, { target }]) => t("claude.switchTo", { setting: t(`setting.${setting}`), target }));
+  if (pending.length) return t("claude.switching", { what: pending.join(t("list.and")), bot: botName() });
+  return t("claude.switchFirst");
 }
 
 function usageRows() {
   const usage = snapshot.usage;
   const rows = [];
   if (usage.context) {
-    rows.push(meter("Context", usage.context.percent, `${tokens(usage.context.used)} of ${tokens(usage.context.size)}`));
+    rows.push(meter(t("usage.context"), usage.context.percent,
+      t("usage.of", { used: tokens(usage.context.used), total: tokens(usage.context.size) })));
   }
   for (const limit of usage.plan) {
-    rows.push(meter(`${limit.label} limit`, limit.used, limit.resets ? `resets in ${duration(limit.resets - now())}` : ""));
+    rows.push(meter(t("usage.limit", { label: planLabel(limit.label) }), limit.used,
+      limit.resets ? t("usage.resetsIn", { time: duration(limit.resets - now()) }) : ""));
   }
   if (usage.cost != null) {
-    rows.push(el("div", { className: "row" }, el("span", { className: "label" }, "This conversation"),
+    rows.push(el("div", { className: "row" }, el("span", { className: "label" }, t("usage.conversation")),
       el("span", { className: "value" }, `$${usage.cost.toFixed(2)}`)));
   }
-  if (!rows.length) rows.push(noteRow(`Nothing yet: it shows after ${botName()}'s next reply.`));
+  if (!rows.length) rows.push(noteRow(t("usage.nothing", { bot: botName() })));
   return rows;
+}
+
+/* A plan limit's name, as the router words it ("5-hour", "Weekly"), in the page's language when it knows it. */
+function planLabel(label) {
+  return has(`plan.${label}`) ? t(`plan.${label}`) : label;
 }
 
 /* --- the machine, for the owner only: the VM's latest sample, its alerts and the last day --- */
 
 function machineSections() {
   const machine = snapshot.machine;
-  if (machine) section("machine", "Machine", machineRows(machine), machineNote(machine.sample));
+  if (machine) section("machine", t("sec.machine"), machineRows(machine), machineNote(machine.sample));
   else document.getElementById("machine")?.remove();
-  if (machine?.sample) section("memory", "Using the most memory", memoryRows(machine.sample.top), memoryNote());
+  if (machine?.sample) section("memory", t("sec.memory"), memoryRows(machine.sample.top), t("memory.note"));
   else document.getElementById("memory")?.remove();
-  if (machine?.sample?.hosted?.length) section("hosted", "Hosted", machine.sample.hosted.map(hostedRow), hostedNote());
+  if (machine?.sample?.hosted?.length) section("hosted", t("sec.hosted"), machine.sample.hosted.map(hostedRow), t("hosted.note"));
   else document.getElementById("hosted")?.remove();
 }
 
 function machineRows({ sample, day, limits }) {
-  if (!sample) return [noteRow("No samples yet: cron takes one every 5 minutes, once assistant install has added its line.")];
+  if (!sample) return [noteRow(t("machine.noSamples"))];
   const { cpu, memory, swap, disks } = sample;
   const fullest = disks.reduce((most, disk) => (disk.percent > most.percent ? disk : most), disks[0]);
   const charted = (share) => ({ day, values: day[share], limit: limits[share] });
   return [
     ...sample.alerts.map(alertRow),
-    cpu.percent == null ? noteRow("CPU: measured from the next sample on.")
-      : chartedMeter("CPU", cpu.percent, `load ${cpu.load[0].toFixed(2)} · ${cpu.cores} cores`, charted("cpu")),
-    chartedMeter("Memory", memory.percent, `${size(memory.total_mb - memory.available_mb)} of ${size(memory.total_mb)}`,
-      charted("ram")),
-    swap.total_mb ? meter("Swap", swap.percent, `${size(swap.used_mb)} of ${size(swap.total_mb)}`) : null,
-    ...disks.map((disk) => chartedMeter(`Disk ${disk.mount}`, disk.percent, `${size(disk.free_mb)} free of ${size(disk.total_mb)}`,
-      disk === fullest ? charted("disk") : null)),
-    runningRow("Router", sample.router),
+    cpu.percent == null ? noteRow(t("machine.cpuNext"))
+      : chartedMeter(t("machine.cpu"), cpu.percent, t("machine.load", { load: cpu.load[0].toFixed(2), cores: cpu.cores }),
+        charted("cpu")),
+    chartedMeter(t("machine.memory"), memory.percent,
+      t("usage.of", { used: size(memory.total_mb - memory.available_mb), total: size(memory.total_mb) }), charted("ram")),
+    swap.total_mb ? meter(t("machine.swap"), swap.percent, t("usage.of", { used: size(swap.used_mb), total: size(swap.total_mb) }))
+      : null,
+    ...disks.map((disk) => chartedMeter(t("machine.disk", { mount: disk.mount }), disk.percent,
+      t("machine.freeOf", { free: size(disk.free_mb), total: size(disk.total_mb) }), disk === fullest ? charted("disk") : null)),
+    runningRow(t("machine.router"), sample.router),
     sample.telegram == null ? null : heardRow(sample.telegram),
-    ...sample.sessions.map((session) => runningRow(`${session.display}'s assistant`, session.running, session.asleep)),
-    el("div", { className: "row" }, el("span", { className: "label" }, "Up for"),
+    ...sample.sessions.map((session) => runningRow(t("machine.assistant", { name: session.display }), session.running,
+      session.asleep)),
+    el("div", { className: "row" }, el("span", { className: "label" }, t("machine.upFor")),
       el("span", { className: "value" }, duration(sample.uptime))),
   ].filter(Boolean);
 }
@@ -352,21 +396,21 @@ function machineRows({ sample, day, limits }) {
 function alertRow(alert) {
   return el("div", { className: "row" }, el("span", { className: `dot ${alert.level === "critical" ? "failed" : "warn"}` }),
     el("span", { className: "label" }, alert.text,
-      el("span", { className: "sub" }, `since ${moment(alert.since, snapshot.person.timezone)}`)));
+      el("span", { className: "sub" }, t("machine.since", { when: moment(alert.since, snapshot.person.timezone) }))));
 }
 
 // Only in samples of a router that polls Telegram itself, with no front desk.
 function heardRow(heard) {
   return el("div", { className: "row" }, el("span", { className: `dot ${heard ? "ok" : "failed"}` }),
-    el("span", { className: "label" }, "Telegram"),
-    el("span", { className: "value" }, heard ? "heard by the router" : "not heard by the router"));
+    el("span", { className: "label" }, t("machine.telegram")),
+    el("span", { className: "value" }, t(heard ? "machine.heard" : "machine.notHeard")));
 }
 
 // asleep: an assistant put to sleep while idle, which wakes with its person's next message.
 function runningRow(label, running, asleep) {
   return el("div", { className: "row" }, el("span", { className: `dot ${running ? "ok" : asleep ? "" : "failed"}` }),
     el("span", { className: "label" }, label),
-    el("span", { className: "value" }, running ? "running" : asleep ? "asleep" : "not running"));
+    el("span", { className: "value" }, t(running ? "machine.running" : asleep ? "machine.asleep" : "machine.notRunning")));
 }
 
 /* A share's bar, and under it its last day when the VM charts it: {day, values, limit}. */
@@ -380,7 +424,7 @@ function chartedMeter(label, percent, detail, chart) {
  * a finger on it reads the share at that time instead. */
 function sparkline({ day, values, limit }) {
   const highest = peak(values);
-  const summary = `Last 24 hours${highest == null ? "" : `, highest ${highest}%`}`;
+  const summary = highest == null ? t("spark.summary") : t("spark.summaryHighest", { n: highest });
   const caption = el("span", { className: "sub spark-caption" }, summary);
   const limitAt = heightOf(limit, SPARK_HEIGHT);
   const chart = svgEl("svg", { class: "spark", viewBox: `0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`, preserveAspectRatio: "none",
@@ -392,7 +436,7 @@ function sparkline({ day, values, limit }) {
     const index = stepAt((event.clientX - box.left) / box.width, values.length);
     const value = values[index];
     caption.textContent = `${moment(stepEnd(day, index, values.length), snapshot.person.timezone)} · `
-      + (value == null ? "no sample" : `highest ${value}%`);
+      + (value == null ? t("spark.noSample") : t("spark.highest", { n: value }));
   };
   chart.addEventListener("pointerdown", readAt);
   chart.addEventListener("pointermove", readAt);
@@ -403,32 +447,23 @@ function sparkline({ day, values, limit }) {
 function machineNote(sample) {
   if (!sample) return "";
   const age = now() - sample.time;
-  if (age > SAMPLE_STALE) return `⚠️ The last sample is ${duration(age)} old: the VM, its sampling or the router has stopped.`;
-  return `Sampled ${ago(sample.time)}. You hear on Telegram when something runs high or stops, and when it's fine again.`;
+  if (age > SAMPLE_STALE) return t("machine.stale", { age: duration(age) });
+  return t("machine.sampled", { ago: ago(sample.time) });
 }
 
 function memoryRows(top) {
   return top.map(({ name, mb, count }) => el("div", { className: "row" },
-    el("span", { className: "label" }, name, count > 1 ? el("span", { className: "sub" }, `${count} processes`) : null),
+    el("span", { className: "label" }, name, count > 1 ? el("span", { className: "sub" }, t("memory.processes", { n: count })) : null),
     el("span", { className: "value" }, size(mb))));
-}
-
-function memoryNote() {
-  return "Each program's processes together, with the memory they share split among them.";
 }
 
 /* An app hosted in Podman: green while all its containers run, amber while some do. */
 function hostedRow({ name, containers, up, mb }) {
-  const noun = containers === 1 ? "container" : "containers";
-  const state = up === containers ? `${containers} ${noun} running`
-    : up ? `${up} of ${containers} ${noun} running` : `${containers} ${noun} stopped`;
+  const state = up === containers ? t("hosted.running", { n: containers })
+    : up ? t("hosted.some", { up, n: containers }) : t("hosted.stopped", { n: containers });
   return el("div", { className: "row" }, el("span", { className: `dot ${up === containers ? "ok" : up ? "warn" : "failed"}` }),
     el("span", { className: "label" }, name, el("span", { className: "sub" }, state)),
     up ? el("span", { className: "value" }, size(mb)) : null);
-}
-
-function hostedNote() {
-  return "Apps in Podman containers on this machine: each pod, with the memory its containers hold.";
 }
 
 function meter(label, percent, detail) {
@@ -440,25 +475,27 @@ function meter(label, percent, detail) {
 }
 
 function jobRows() {
-  if (!snapshot.jobs.length) return [noteRow(`None yet. Ask ${botName()} for one, such as “every morning at 8, …”.`)];
+  if (!snapshot.jobs.length) return [noteRow(t("jobs.none", { bot: botName() }))];
   return snapshot.jobs.map((job) => {
     const paused = expected(job.paused, pausePick(job));
-    const when = paused ? "Paused" : job.next ? `Next: ${moment(job.next, snapshot.person.timezone)}` : "No next run";
+    const when = paused ? t("jobs.paused")
+      : job.next ? t("jobs.next", { when: moment(job.next, snapshot.person.timezone) }) : t("jobs.noNext");
+    const key = `job:${job.id}`;
     return el("div", { className: "row" },
-      el("details", { className: "job" },
+      el("details", { className: "job", open: opened.has(key), ontoggle: (event) => remember(key, event.target.open) },
         el("summary", {}, el("span", {}, job.title), el("span", { className: "sub" }, when)),
         job.detail ? el("p", { className: "detail" }, job.detail) : null,
-        el("button", { className: "link destructive", onclick: () => deleteJob(job) }, "Delete this job…")),
+        el("button", { className: "link destructive", onclick: () => deleteJob(job) }, t("jobs.delete"))),
       toggle(!paused, (on) => tap("job", { command: on ? "resume" : "pause", id: job.id })));
   });
 }
 
 function jobsNote() {
-  return snapshot.jobs.length ? "Tap a job for more. The switch pauses and resumes it." : "";
+  return snapshot.jobs.length ? t("jobs.note") : "";
 }
 
 function deleteJob(job) {
-  tg.showConfirm(`Delete “${job.title}”? ${capitalized(botName())} removes it from the crontab and from your jobs list.`, (ok) => {
+  tg.showConfirm(t("jobs.confirmDelete", { title: job.title, bot: capitalized(botName()) }), (ok) => {
     if (ok) tap("job", { command: "delete", id: job.id });
   });
 }
@@ -467,13 +504,13 @@ function deleteJob(job) {
 
 function activityRows() {
   const { runs, today, week } = snapshot.activity;
-  if (!runs.length) return [noteRow("Nothing yet: each run of your scheduled jobs shows here.")];
+  if (!runs.length) return [noteRow(t("activity.none"))];
   const shown = olderRunsShown ? runs : runs.slice(0, RUNS_FIRST);
   const older = runs.length - shown.length;
   return [
-    el("div", { className: "row" }, tally("Today", today), tally("Last 7 days", week)),
+    el("div", { className: "row" }, tally(t("activity.today"), today), tally(t("activity.week"), week)),
     ...shown.map(runRow),
-    older ? el("button", { className: "row more", onclick: showOlderRuns }, `Show ${older} older ${older === 1 ? "run" : "runs"}`) : null,
+    older ? el("button", { className: "row more", onclick: showOlderRuns }, t("activity.older", { n: older })) : null,
   ].filter(Boolean);
 }
 
@@ -499,12 +536,12 @@ function showOlderRuns() {
 }
 
 function activityNote() {
-  return snapshot.activity.runs.length ? "What your scheduled jobs did, newest first. Tap a run to read more of it." : "";
+  return snapshot.activity.runs.length ? t("activity.note") : "";
 }
 
 function serverRows() {
   const { servers, checking } = snapshot.mcp;
-  if (!servers.length) return [noteRow(checking ? "Checking your servers…" : "None checked yet.")];
+  if (!servers.length) return [noteRow(t(checking ? "mcp.checkingServers" : "mcp.noneChecked"))];
   return servers.map((server) => el("button", { className: "row", onclick: () => serverMenu(server) },
     el("span", { className: `dot ${server.health}` }),
     el("span", { className: "label" }, shortName(server.name)),
@@ -514,16 +551,17 @@ function serverRows() {
 
 function serversNote() {
   const { checked, checking } = snapshot.mcp;
-  if (checking) return "Checking…";
-  return checked ? `Checked ${ago(checked)}. Tap a server to reconnect, sign in or turn it off.` : "";
+  if (checking) return t("mcp.checking");
+  return checked ? t("mcp.checked", { ago: ago(checked) }) : "";
 }
 
 function serverMenu(server) {
   const buttons = server.health === "off"
-    ? [{ id: "enable", type: "default", text: "Turn on" }]
-    : [server.health === "auth" ? { id: "login", type: "default", text: "Sign in" } : { id: "reconnect", type: "default", text: "Reconnect" },
-      { id: "disable", type: "destructive", text: "Turn off" }];
-  const from = server.own ? "" : " It comes with a plugin.";
+    ? [{ id: "enable", type: "default", text: t("mcp.turnOn") }]
+    : [server.health === "auth" ? { id: "login", type: "default", text: t("mcp.signIn") }
+      : { id: "reconnect", type: "default", text: t("mcp.reconnect") },
+    { id: "disable", type: "destructive", text: t("mcp.turnOff") }];
+  const from = server.own ? "" : ` ${t("mcp.fromPlugin")}`;
   tg.showPopup({ title: shortName(server.name), message: `${server.state}.${from}`, buttons: [...buttons, { type: "cancel" }] },
     (id) => {
       if (["enable", "disable", "login", "reconnect"].includes(id)) tap("mcp", { command: id, server: server.name });
@@ -540,8 +578,7 @@ function extensionRows() {
   const tabs = el("div", { className: "row tabs" }, segmented(["plugins", "skills"], extensionsTab, chooseTab, tabLabel));
   const items = snapshot[extensionsTab] ?? [];
   if (!items.length) {
-    return [tabs, noteRow(extensionsTab === "plugins" ? "None yet. Add one in the chat with /plugin install."
-      : `None of your own yet. Ask ${botName()} to write one.`)];
+    return [tabs, noteRow(extensionsTab === "plugins" ? t("ext.noPlugins") : t("ext.noSkills", { bot: botName() }))];
   }
   return [tabs, ...items.map(extensionsTab === "plugins" ? pluginRow : skillRow)];
 }
@@ -553,7 +590,7 @@ function chooseTab(tab) {
 }
 
 function tabLabel(tab) {
-  return `${tab === "plugins" ? "Plugins" : "Skills"} · ${(snapshot[tab] ?? []).length}`;
+  return t("ext.tab", { name: t(tab === "plugins" ? "ext.plugins" : "ext.skills"), n: (snapshot[tab] ?? []).length });
 }
 
 function pluginRow(plugin) {
@@ -568,7 +605,7 @@ function pluginRow(plugin) {
 function skillRow(skill) {
   const key = `skill:${skill.name}`;
   return extensionRow({
-    key, name: skill.name, chips: skill.shared ? ["shared"] : [], details: [skill.description],
+    key, name: skill.name, chips: skill.shared ? [t("tag.shared")] : [], details: [skill.description],
     on: shownTurn(key, skill.on),
     change: (on) => turn(key, on, "skill", { command: on ? "on" : "off", skill: skill.name }),
   });
@@ -592,21 +629,23 @@ function remember(key, open) {
 
 function pluginTags(plugin) {
   return [plugin.servers.length && "tools", plugin.skills.length && "skills", plugin.code.length && "code",
-    plugin.shared && "shared"].filter(Boolean);
+    plugin.shared && "shared"].filter(Boolean).map((tag) => t(`tag.${tag}`));
 }
 
 /* "From acme-plugins · MCP server weather": where it comes from and what it brings. */
 function brings(plugin) {
-  const parts = [`From ${plugin.marketplace}`];
-  if (plugin.servers.length) parts.push(named(plugin.servers, "MCP server"));
-  if (plugin.skills.length) parts.push(plugin.skills.length > 3 ? `${plugin.skills.length} skills` : named(plugin.skills, "skill"));
-  if (plugin.code.length) parts.push(`code checking (${plugin.code.join(", ")})`);
-  if (plugin.shared) parts.push("shared with everyone");
+  const parts = [t("ext.from", { marketplace: plugin.marketplace })];
+  if (plugin.servers.length) parts.push(named(plugin.servers, "ext.servers"));
+  if (plugin.skills.length) {
+    parts.push(plugin.skills.length > 3 ? t("ext.skillCount", { n: plugin.skills.length }) : named(plugin.skills, "ext.skillsNamed"));
+  }
+  if (plugin.code.length) parts.push(t("ext.code", { names: plugin.code.join(", ") }));
+  if (plugin.shared) parts.push(t("ext.sharedAll"));
   return parts.join(" · ");
 }
 
-function named(names, noun) {
-  return `${noun}${names.length === 1 ? "" : "s"} ${names.join(", ")}`;
+function named(names, key) {
+  return t(key, { n: names.length, names: names.join(", ") });
 }
 
 function turn(key, on, action, args) {
@@ -622,26 +661,51 @@ function shownTurn(key, actual) {
 }
 
 function extensionsNote() {
-  if (Object.keys(turning).length) return `${capitalized(botName())} confirms in the chat, then reloads its plugins and skills once it's idle.`;
-  return extensionsTab === "plugins"
-    ? "Tap one for what it does. The switch works like /plugin enable and /plugin disable. Install and update in the chat with /plugin."
-    : "Your own skills and the shared ones; a plugin's skills come with it. The switch works like /skills on and /skills off.";
+  if (Object.keys(turning).length) return t("ext.confirming", { bot: capitalized(botName()) });
+  return t(extensionsTab === "plugins" ? "ext.pluginsNote" : "ext.skillsNote");
 }
 
 function profileRows() {
   const person = snapshot.person;
   const zone = expected(person.timezone, settingPick("timezone"));
   return [
-    el("label", { className: "row" }, el("span", { className: "label" }, "Name"),
+    el("label", { className: "row" }, el("span", { className: "label" }, t("profile.name")),
       el("input", { className: "field", value: person.display, maxLength: DISPLAY_MAX, enterKeyHint: "done",
         onchange: (event) => setting("display", event.target.value) })),
-    pickerRow("Timezone", zoneLabel(zone), timezones(zone)),
+    el("div", { className: "row stack" }, el("span", {}, t("profile.language")),
+      segmented(LANGUAGES, lang(), chooseLanguageTap, (code) => t(`lang.${code}`))),
+    pickerRow(t("profile.timezone"), zoneLabel(zone), timezones(zone)),
   ];
 }
 
+/* A tap on a language: the page switches at once, and the router keeps it in their users.json entry.
+ * This device remembers it too, so the page opens in it before the snapshot comes, and keeps it if
+ * the VM is offline and the tap waits. */
+function chooseLanguageTap(code) {
+  if (code === lang()) return;
+  tg.HapticFeedback?.selectionChanged();
+  storeLanguage(code);
+  setting("language", code);
+}
+
+function storedLanguage() {
+  try {
+    return localStorage.getItem(LANGUAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function storeLanguage(code) {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, code);
+  } catch {
+    // storage is off: the snapshot carries it
+  }
+}
+
 function profileNote() {
-  const used = `Used for the times ${botName()} shows you`;
-  return addonOn("quiet-hours") ? `${used} and for your quiet hours.` : `${used}.`;
+  return t(addonOn("quiet-hours") ? "profile.usedQuiet" : "profile.used", { bot: botName() });
 }
 
 function quietHours() {
@@ -650,12 +714,12 @@ function quietHours() {
 
 function quietRows() {
   const hours = quietHours();
-  const rows = [el("div", { className: "row" }, el("span", { className: "label" }, "Quiet hours"),
+  const rows = [el("div", { className: "row" }, el("span", { className: "label" }, t("sec.quiet")),
     toggle(Boolean(hours), (on) => setting("quiet_hours", on ? DEFAULT_QUIET_HOURS : "")))];
   if (hours) {
     const [start, end] = hours.split("-");
-    rows.push(pickerRow("Starts", start, timeSelect(start, (time) => setting("quiet_hours", `${time}-${end}`))),
-      pickerRow("Ends", end, timeSelect(end, (time) => setting("quiet_hours", `${start}-${time}`))));
+    rows.push(pickerRow(t("quiet.starts"), start, timeSelect(start, (time) => setting("quiet_hours", `${time}-${end}`))),
+      pickerRow(t("quiet.ends"), end, timeSelect(end, (time) => setting("quiet_hours", `${start}-${time}`))));
   }
   return rows;
 }
@@ -663,12 +727,11 @@ function quietRows() {
 /* Whether they're in their quiet hours right now, as quiet_hours.py decides it: the hours may pass midnight. */
 function quietNote() {
   const hours = quietHours();
-  if (!hours) return "When it's on, messages arrive without a sound in those hours.";
+  if (!hours) return t("quiet.offNote");
   const [start, end] = hours.split("-");
   const time = new Date().toLocaleTimeString("en-GB", { timeZone: snapshot.person.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const quiet = start <= end ? start <= time && time < end : time >= start || time < end;
-  return quiet ? `🌙 Quiet now, until ${end}. Messages arrive without a sound.`
-    : `Messages arrive without a sound from ${start} to ${end}.`;
+  return quiet ? t("quiet.now", { end }) : t("quiet.window", { start, end });
 }
 
 function setting(field, value) {
@@ -685,7 +748,7 @@ function pickerRow(label, shown, select) {
 function timezones(current) {
   const names = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
   const all = [...new Set([current, "UTC", ...names])].sort();
-  return el("select", { onchange: (event) => setting("timezone", event.target.value) },
+  return el("select", { onchange: (event) => picked(event, (zone) => setting("timezone", zone)) },
     ...all.map((zone) => el("option", { value: zone, selected: zone === current }, zone.replaceAll("_", " "))));
 }
 
@@ -694,7 +757,7 @@ function zoneLabel(zone) {
   const city = zone.split("/").pop().replaceAll("_", " ");
   if (zone === "UTC") return zone;
   try {
-    const parts = new Intl.DateTimeFormat("en-GB", { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(new Date());
+    const parts = new Intl.DateTimeFormat(locale(), { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(new Date());
     const offset = parts.find((part) => part.type === "timeZoneName")?.value;
     return offset ? `${city} · ${offset}` : city;
   } catch {
@@ -704,8 +767,14 @@ function zoneLabel(zone) {
 
 function timeSelect(current, change) {
   const times = [...new Set([...HALF_HOURS, current])].sort();
-  return el("select", { onchange: (event) => change(event.target.value) },
+  return el("select", { onchange: (event) => picked(event, change) },
     ...times.map((time) => el("option", { value: time, selected: time === current }, time)));
+}
+
+/* A picker's choice: it gives up the focus first, so its section shows what was picked. */
+function picked(event, change) {
+  event.target.blur();
+  change(event.target.value);
 }
 
 /* --- small parts --- */
@@ -752,9 +821,9 @@ function showStatus(text) {
 
 /* What Telegram passed the page: shown when it isn't signed, so a screenshot says which client and how. */
 function launchDetails() {
-  if (!tg) return "Telegram's script didn't load.";
+  if (!tg) return t("launch.noScript");
   const addressSigned = /tgWebAppData=/.test(location.hash + location.search);
-  return `Telegram ${tg.platform}, Mini Apps ${tg.version}; the address ${addressSigned ? "has" : "has no"} sign-in data.`;
+  return t(addressSigned ? "launch.signed" : "launch.unsigned", { platform: tg.platform, version: tg.version });
 }
 
 function showNotice(text) {
@@ -791,5 +860,5 @@ function tokens(n) {
 
 function ago(when) {
   const seconds = now() - when;
-  return seconds < 60 ? "just now" : `${duration(seconds)} ago`;
+  return seconds < 60 ? t("ago.now") : t("ago.time", { time: duration(seconds) });
 }
