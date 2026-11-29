@@ -42,6 +42,10 @@ The chat asks the add-ins that are on for these hooks, as add-ins offer hooks to
 
 `chat.is_open(user)` says whether the person's page reads the feed now (so an add-in builds nothing for a closed one), and `chat.feed_add(user, event)` puts an add-in's event on the person's open page (False when it's closed): `model_message` (`key`, `ts`, `target`, `markdown`, `done`, `meta` with `answered`, `tokens`, `seconds`, `stopped`, `error`, and `actions`, buttons `{"label", "fill"}` that only fill the composer), shown like an answer under the model's name and badge; `addon_state` (`addon`, `state`), at most 64 KB, kept by the relay once per add-in, the newest, for that add-in's tab; or `status` with a `target`, `state` (`running` or `idle`), `text` and `since`, which the status line shows while that target is chosen. The tabs, models and actions are asked for every 30 seconds while the page is open, on the router's loop: a hook keeps what's slow to get.
 
+### Files for one person
+
+An add-in can hand a person's page a file (a camera picture, a plate preview): `chat.put_file(user, addon, path, content_type)` streams it to the relay and gives a key, the add-in puts the key in its state, and its tab shows it with `api.file(key)`, which resolves to a blob URL (or rejects with `expired` once it's gone). The relay keeps the file in an R2 bucket, `addon-files`, at most 8 MB, as JPEG, PNG or bytes, readable only by the page signed for that person and for a day. `assistant relay deploy` makes the bucket and its one-day rule first (`relay-predeploy`), so R2 has to be on in the Cloudflare account.
+
 ## Memory
 
 The machine has little to spare, so nothing reads a whole file: a backfill or a history request reads at most 3 MB of transcript and 1 MB of outbox from where it should end, skipping any line over 256 KB (a pasted picture) unread, and keeps only the newest 200 events of a window while it reads. At most 200 events wait for the relay per person; when it's unreachable the oldest go, and the page, seeing the gap in their numbers, reads the feed afresh.

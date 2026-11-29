@@ -13,7 +13,7 @@
  * actions (a form that fills the composer), all listed in the settings event (chat add-in, X1–X6).
  */
 import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, busy, composerCheck, enterSends,
-  fileSize, fillTemplate, localMessage,
+  fileGetter, fileSize, fillTemplate, localMessage,
   modelGroups, newConversation, setState, sourceLabel, statusText, switchOutcome, targetBusy, targetStatusText }
   from "./chatfeed.js";
 import { render as renderMarkdown } from "./markdown.js";
@@ -135,6 +135,9 @@ async function mountTab(entry) {
     toast,
     el,
     markdown: renderMarkdown,
+    /* A file its add-in put for this person (chat.put_file): a blob URL, or a rejection "expired". */
+    file: fileGetter({ addon, initData: () => tg.initData, toUrl: (blob) => URL.createObjectURL(blob),
+      revoke: (url) => URL.revokeObjectURL(url) }),
   };
   try {
     const module = await import(new URL(entry.tab.module, location.href).href);

@@ -184,3 +184,42 @@ test("Improve shows only where the form's add-in can help, and only for text it 
   apply(conversation, [{ seq: 1, kind: "assist_result", client_id: "c1", error: "timed out" }], true);
   assert.deepEqual(conversation.assists.c1, { text: undefined, error: "timed out" });
 });
+
+test("a tab's files: fetched once with the page's signature, kept as blob URLs, the oldest let go past the limit", async () => {
+  const { fileGetter } = await import("../public/app/chatfeed.js");
+  const calls = [];
+  const revoked = [];
+  const answers = { k1: 200, k2: 404, k3: 403, k4: 200 };
+  const fetchFn = async (url, options) => {
+    calls.push([url, options.headers.authorization]);
+    const key = url.split("/").pop();
+    return new Response(new Uint8Array([1, 2]), { status: answers[key] ?? 200, headers: { "content-type": "image/png" } });
+  };
+  let n = 0;
+  const get = fileGetter({ addon: "printer", initData: () => "signed", fetchFn, toUrl: () => `blob:${++n}`,
+    revoke: (url) => revoked.push(url), keep: 2 });
+  assert.equal(await get("k1"), "blob:1");
+  assert.equal(await get("k1"), "blob:1");
+  assert.deepEqual(calls, [["/app/chat/files/printer/k1", "tma signed"]]);
+  await assert.rejects(get("k2"), /expired/);
+  await assert.rejects(get("k3"), /forbidden/);
+  await get("k4");
+  await get("k5");
+  assert.deepEqual(revoked, ["blob:1"]);
+});
+
+test("a tab's file stays while the tab shows it: a hit counts as use, and release lets one go", async () => {
+  const { fileGetter } = await import("../public/app/chatfeed.js");
+  const revoked = [];
+  let n = 0;
+  const get = fileGetter({ addon: "printer", initData: () => "s", toUrl: () => `blob:${++n}`, revoke: (url) => revoked.push(url), keep: 2,
+    fetchFn: async () => new Response(new Uint8Array([1]), { status: 200 }) });
+  await get("a");
+  await get("b");
+  await get("a");   // used again: b is now the oldest
+  await get("c");
+  assert.deepEqual(revoked, ["blob:2"]);
+  get.release("a");
+  assert.deepEqual(revoked, ["blob:2", "blob:1"]);
+  assert.equal(await get("a"), "blob:4");
+});
