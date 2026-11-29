@@ -72,6 +72,8 @@ test("the panel's page holds no sentence of its own: its words are all in the ta
   const english = [...code.matchAll(/(["'`])([A-Z][a-z]+[ ,][^"'`\n]*)\1/g)].map((m) => m[2])
     .filter((text) => !/^(Telegram|Mini|SVG)\b/.test(text));
   assert.deepEqual(english, []);
-  const html = await readFile(new URL("../public/app/index.html", import.meta.url), "utf8");
-  assert.ok(!/>[A-Z][a-z]+ [a-z]/.test(html.replace(/<!--[\s\S]*?-->/g, "")), "index.html has a sentence of its own");
+  const html = (await readFile(new URL("../public/app/index.html", import.meta.url), "utf8")).replace(/<!--[\s\S]*?-->/g, "");
+  // The panel and the tab bar; the chat add-in's own screen keeps its words in chatfeed.js.
+  const panel = [html.match(/<nav id="tabs"[\s\S]*?<\/nav>/)?.[0], html.match(/<main[\s\S]*?<\/main>/)[0]].join("\n");
+  assert.ok(!/>[A-Z][a-z]+ [a-z]/.test(panel), "the panel in index.html has a sentence of its own");
 });
