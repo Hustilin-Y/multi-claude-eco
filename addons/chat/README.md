@@ -2,7 +2,9 @@
 
 A chat screen in the bot's Mini App, next to the control panel: a message box with model and effort pickers, answers rendered as rich Markdown with highlighted code, a status line while the assistant works, a Stop button and a New chat button. It talks to the same assistant as the person's Telegram chat, so they can switch between the two at any moment: every message from the Mini App is also posted, silently, in their Telegram chat as "💬 …", and every answer arrives in both.
 
-While it's on, the button by every private chat's message box says **Chat** and opens the Mini App on the chat; **Panel** is the neighbouring tab, and `/config` still opens the control panel. `/chat` answers with a button that opens it too.
+The chat screen is off unless `config.json` turns it on: `"chat": {"screen": true}`. While it's off, the add-in only brings the tabs other add-ins offer to the Mini App, next to the control panel: no Chat tab or button, no message from the page reaches anyone (the router drops it even if something sends one), and the feed carries nothing of the conversation. The tab bar shows only while there's a tab besides the panel. While the screen is on, the button by every private chat's message box says **Chat** and opens the Mini App on the chat; **Panel** is the neighbouring tab, and `/config` still opens the control panel. `/chat` answers with a button that opens it too.
+
+The tab bar and other add-ins' tabs speak the control panel's language (English, Russian or Ukrainian, see the control panel's Profile); the chat screen's own words are English.
 
 ## What it needs
 
@@ -13,9 +15,9 @@ While it's on, the button by every private chat's message box says **Chat** and 
 
 1. `assistant addon enable chat`.
 2. `assistant relay deploy`, which mounts the chat's routes on the relay and serves the new page.
-3. `assistant restart`, so the router sets the **Chat** menu button.
+3. For the chat screen, `"chat": {"screen": true}` in `config.json`, then `assistant restart`, so the router sets the **Chat** menu button. Without it the add-in only brings other add-ins' tabs.
 
-To try it out with some people first, give them `"chat_beta": true` in `users.json`: while anyone has it, only they can use the chat (the relay answers everyone else 403). Take it out to open it to everyone. Turning the add-in off (`assistant addon disable chat`, `assistant relay deploy`, `assistant restart`) brings the **Panel** button back.
+To try it out with some people first, give them `"chat_beta": true` in `users.json` (it limits other add-ins' tabs too): while anyone has it, only they can use the chat (the relay answers everyone else 403). Take it out to open it to everyone. Turning the add-in off (`assistant addon disable chat`, `assistant relay deploy`, `assistant restart`) brings the **Panel** button back.
 
 ## How it works
 
@@ -31,7 +33,7 @@ The chat asks the add-ins that are on for these hooks, as add-ins offer hooks to
 
 | Hook | Gives | The page |
 | --- | --- | --- |
-| `chat_tabs(user)` | `[{"id", "title", "module"}]` | A tab after Chat and Panel, which loads the add-in's `addons/<name>/<module>` (`tab.js` unless named) and calls its `mount(root, api)`: `api.onState(fn)` hears the add-in's state, `api.fill(text)` puts text in the composer (it never sends), `api.request(id, values)` asks the add-in (`chat_tab_action`) and resolves to `{text}` or `{error}`, `api.toast`, `api.el`, `api.markdown`, and `api.back(handler)`, which shows the Telegram Back button while this tab is current and calls `handler` on a press (`api.back(null)` hides it; the shell's own sheet takes the button first while it is open). The file comes from the add-in's `relay-public/` folder, which `assistant relay deploy` uploads: it's public, so it holds no secrets or addresses, and data reaches it only through the signed feed |
+| `chat_tabs(user)` | `[{"id", "title", "module"}]`, `title` text or `{"en", "ru", "uk"}` | A tab after Chat and Panel, which loads the add-in's `addons/<name>/<module>` (`tab.js` unless named) and calls its `mount(root, api)`: `api.onState(fn)` hears the add-in's state, `api.lang()` and `api.onLang(fn)` give the page's language (`en`, `ru` or `uk`) and each change of it, `api.fill(text)` puts text in the composer (it never sends, and does nothing while the chat screen is off), `api.request(id, values)` asks the add-in (`chat_tab_action`) and resolves to `{text}` or `{error}`, `api.toast`, `api.el`, `api.markdown`, and `api.back(handler)`, which shows the Telegram Back button while this tab is current and calls `handler` on a press (`api.back(null)` hides it; the shell's own sheet takes the button first while it is open). The file comes from the add-in's `relay-public/` folder, which `assistant relay deploy` uploads: it's public, so it holds no secrets or addresses, and data reaches it only through the signed feed |
 | `chat_models(user)` | `[{"id", "label", "hint", "group", "badge"}]` | More models in the model sheet, under their group. Picking one makes `"<name>:<id>"` the composer's target (kept per device); a Claude model sets it back to the assistant |
 | `chat_message(user, target, text, client_id)` | `True` once taken | A message to the target goes to that add-in after the same checks as any message (signature at most an hour old when queued, members, rate, the client id taken once). No 💬 copy, no Inbound, nothing woken. Nobody taking it: a line "That model isn't available now." New chat with a target sends it `/clear`, for its own thread |
 | `chat_stop(user, target)` | | Stop while the target answers |
@@ -44,7 +46,7 @@ The chat asks the add-ins that are on for these hooks, as add-ins offer hooks to
 
 ### Files for one person
 
-An add-in can hand a person's page a file (a camera picture, a plate preview): `chat.put_file(user, addon, path, content_type)` streams it to the relay and gives a key, the add-in puts the key in its state, and its tab shows it with `api.file(key)`, which resolves to a blob URL (or rejects with `expired` once it's gone). The relay keeps the file in an R2 bucket, `addon-files`, at most 8 MB, as JPEG, PNG or bytes, readable only by the page signed for that person and for a day. `assistant relay deploy` makes the bucket and its one-day rule first (`relay-predeploy`), so R2 has to be on in the Cloudflare account.
+An add-in can hand a person's page a file (a camera picture, a chart): `chat.put_file(user, addon, path, content_type)` streams it to the relay and gives a key, the add-in puts the key in its state, and its tab shows it with `api.file(key)`, which resolves to a blob URL (or rejects with `expired` once it's gone). The relay keeps the file in an R2 bucket, `addon-files`, at most 8 MB, as JPEG, PNG or bytes, readable only by the page signed for that person and for a day. `assistant relay deploy` makes the bucket and its one-day rule first (`relay-predeploy`), so R2 has to be on in the Cloudflare account.
 
 ## Memory
 
@@ -56,5 +58,3 @@ The machine has little to spare, so nothing reads a whole file: a backfill or a 
 - `relay/src/chat.js`: the relay's routes and what the Durable Object keeps.
 - `relay/public/app/`: `chat.js` (the tab, and other add-ins' tabs, models and actions), `chatfeed.js` (its state and strings), `markdown.js`, `highlight.js`, `chat.css`, and in `vendor/` marked and DOMPurify.
 - State: `state/chat/outbox/`, `state/chat/seen/<name>` (the Mini App messages taken in the last day), `state/chat/<name>.seq` (the feed's last number).
-
-The full design, its acceptance criteria and its reviews are in `docs/chat-miniapp/`; what the implementation does differently is in `docs/chat-miniapp/IMPLEMENTATION-NOTES.md`.

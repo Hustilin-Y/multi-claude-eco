@@ -320,6 +320,31 @@ export function fileGetter({ addon, initData, fetchFn = fetch, toUrl, revoke, ke
   return get;
 }
 
+/* Whether the chat screen shows: as the router's settings say ("screen", from config.json), and
+ * before any came, when the page was opened on it (the Chat button does that only while it's on). A
+ * router from before the setting sends none, and its screen was always on. */
+export function chatScreen(settings, openedOnChat) {
+  return settings ? settings.screen !== false : openedOnChat;
+}
+
+/* An add-in tab's listener, which never lets what it throws reach the page: told off with warn instead. */
+export function guarded(listener, addon, warn = console.warn) {
+  return (...args) => {
+    try {
+      listener(...args);
+    } catch (error) {
+      warn(`${addon}'s tab: ${error.message}`);
+    }
+  };
+}
+
+/* A tab's title: its add-in's text, or {language: text}, in the page's language, else English, else any. */
+export function tabTitle(tab, language) {
+  const title = tab.title;
+  if (typeof title === "string") return title;
+  return title?.[language] || title?.en || Object.values(title || {}).find(Boolean) || tab.id;
+}
+
 /* A tab module's api.back: keyed by the tab's id ("<addon>:<tab>"), the key the shell switches tabs by. */
 export function tabBack(router, tabId) {
   return (handler) => router.set(tabId, typeof handler === "function" ? handler : null);

@@ -42,7 +42,7 @@ import threading
 import time
 import urllib.parse
 
-from multiclaude import bot, telegram
+from multiclaude import bot, config, telegram
 from multiclaude.addons.chat import events, files
 from multiclaude.log import log
 
@@ -57,6 +57,7 @@ CLOCK_SKEW = 300
 TARGET_RE = re.compile(r"[a-z0-9][a-z0-9-]*:[\w.:-]{1,80}")  # "<add-in>:<its own id>"
 ADDON_STATE_MAX = 64 * 1024                # bytes of an add-in's state for its tab
 NOT_AVAILABLE = "That model isn't available now."
+LANGUAGES = ("en", "ru", "uk")             # the Mini App's (relay/public/app/i18n.js)
 FIELD_RE = re.compile(r"\w{1,40}")
 MODULE_RE = re.compile(r"[\w-]{1,40}\.js")
 REQUEST_HOOKS = {"assist": "chat_assist", "tab_action": "chat_tab_action"}  # message kinds that go to an add-in
@@ -88,12 +89,24 @@ def relay_envelopes():
     return {"chat": take_message, "chat_open": open_feed, "chat_history": answer_history}
 
 
+def screen():
+    """Whether the chat screen is on: only while config.json says so ("chat": {"screen": true}).
+    Without it the add-in still brings other add-ins' tabs to the Mini App, but no chat with the
+    assistant: no Chat tab or button, no message from the page reaches anyone, and the feed holds
+    nothing of the conversation."""
+    settings = config.read().get("chat")
+    return isinstance(settings, dict) and settings.get("screen") is True
+
+
 def help_info(user, app):
-    return {"ways": [f"the {MENU_BUTTON} button (a {APP})"]}
+    return {"ways": [f"the {MENU_BUTTON} button (a {APP})"]} if screen() else {}
 
 
 def menu_button(button):
-    """The button by the message box opens the chat; the control panel is its neighbouring tab."""
+    """The button by the message box opens the chat, while its screen is on; the control panel is
+    its neighbouring tab. With the screen off it stays the panel's."""
+    if not screen():
+        return None
     return {"text": MENU_BUTTON, "url": chat_address(button["url"])}
 
 
@@ -106,7 +119,7 @@ def chat_address(url):
 
 def on_message(user, msg, now):
     """/chat: a button that opens the chat."""
-    if msg.via or not CHAT_COMMAND_RE.fullmatch(msg.text.strip()):
+    if msg.via or not CHAT_COMMAND_RE.fullmatch(msg.text.strip()) or not screen():
         return False
     from multiclaude.router import panel
     url = panel.address()
@@ -149,7 +162,7 @@ def after_wipe(user, before, keep):
 def before_telegram_send(chat_id, method, params):
     """A notice of the router's (plain text, as telegram.send posts it) to someone whose page is
     open also shows there, as a line of its own. Only in the router: elsewhere no feed is open."""
-    if not _feeds or method != "sendRichMessage" or getattr(_posting, "on", False):
+    if not _feeds or method != "sendRichMessage" or getattr(_posting, "on", False) or not screen():
         return None
     blocks = (params.get("rich_message") or {}).get("blocks")
     feed = next((f for f in list(_feeds.values()) if str(f.user.chat_id) == str(chat_id)), None)
@@ -201,7 +214,8 @@ def answer_history(desk, payload):
         from multiclaude.addons.chat.feed import older
         from multiclaude.router import relay_entrance
         try:
-            relay_entrance.answer(f"/chat/history/{request_id}", older(user, payload.get("cursor"), feed.left))
+            found = older(user, payload.get("cursor"), feed.left) if screen() else {"events": [], "cursor": None}
+            relay_entrance.answer(f"/chat/history/{request_id}", found)
         except OSError as e:
             log(f"{user.name}: can't put older chat history on the relay: {e}")
     later(answer)
@@ -239,6 +253,9 @@ def take_message(desk, payload, now=None):
     if kind in REQUEST_HOOKS:
         to_assist(user, payload, client_id, now)
         return
+    if not screen():
+        log(f"{user.name}: a chat message while the chat screen is off; dropped")
+        return
     if target:
         to_target(user, target, text, client_id, now)
         return
@@ -260,8 +277,8 @@ def take_message(desk, payload, now=None):
 
 
 def to_target(user, target, text, client_id, now):
-    """A message to an add-in's target (X3): to that add-in, never to the assistant: no copy in the
-    Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead (X6)."""
+    """A message to an add-in's target: to that add-in, never to the assistant: no copy in the
+    Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead."""
     feed, name = feed_of(user), target.split(":", 1)[0]
     feed.message_came(now, wake=False)
     if text.strip() == "/stop":
@@ -287,7 +304,7 @@ def assist_request(payload):
 
 
 def to_assist(user, payload, client_id, now):
-    """A form's request to improve one of its fields (F3): to the add-in that brings the form, in the
+    """A form's request to improve one of its fields: to the add-in that brings the form, in the
     background, its answer back as an assist_result event. Never to the assistant."""
     name, action = payload["action"].split(":", 1)
     feed = feed_of(user)
@@ -347,17 +364,27 @@ def offer(name, hook, *args):
 
 
 def extras(user):
-    """The tabs, models and actions the add-ins that are on bring to user's chat (X1, X2, X5)."""
+    """The tabs, models and actions the add-ins that are on bring to user's chat."""
     def listed(hook):
         return [(name, item) for name, items in offered(hook, user) for item in items or []
                 if isinstance(item, dict) and item.get("id")]
-    return {"tabs": [{"id": f"{name}:{t['id']}", "title": str(t.get("title") or t["id"]), "addon": name,
+    return {"tabs": [{"id": f"{name}:{t['id']}", "title": tab_title(t), "addon": name,
                       "module": f"addons/{name}/{module_of(t)}"} for name, t in listed("chat_tabs")],
             "models": [{"target": f"{name}:{m['id']}", "label": str(m.get("label") or m["id"]),
                         "hint": m.get("hint") or "", "group": m.get("group") or name, "badge": m.get("badge") or ""}
                        for name, m in listed("chat_models")],
             "actions": [{**a, "id": f"{name}:{a['id']}", "addon": name} for name, a in listed("chat_actions")],
             "assist": assisters()}
+
+
+def tab_title(tab):
+    """A tab's title: text, or {language: text} for the page to pick from in its own language."""
+    title = tab.get("title")
+    if isinstance(title, dict):
+        titles = {code: text for code, text in title.items() if code in LANGUAGES and isinstance(text, str) and text}
+        if titles:
+            return titles
+    return str(title if isinstance(title, str) and title else tab["id"])
 
 
 def module_of(tab):
@@ -421,8 +448,8 @@ def feed_add(user, event):
     if kind == "addon_state" and len(json.dumps(event, ensure_ascii=False).encode()) > ADDON_STATE_MAX:
         log(f"{user.name}: {event.get('addon')}'s state for the chat is over {ADDON_STATE_MAX} bytes; left out")
         return False
-    if not is_open(user):
-        return False
+    if not is_open(user) or kind != "addon_state" and not screen():
+        return False  # with the chat screen off its page shows the add-ins' tabs alone
     _feeds[user.name].add(event)
     return True
 

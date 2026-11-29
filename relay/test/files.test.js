@@ -28,12 +28,12 @@ function env(t, { bucket = fakeBucket() } = {}) {
     RELAY: namespaceOf(newRelay([])), ...(bucket ? { ADDON_FILES: bucket } : {}) };
 }
 
-function put(e, { addon = "bambu", key = KEY, reader = ALICE, body = JPEG, type = "image/jpeg", token = "vm-token" } = {}) {
+function put(e, { addon = "printer", key = KEY, reader = ALICE, body = JPEG, type = "image/jpeg", token = "vm-token" } = {}) {
   return relay.fetch(new Request(`https://relay.test/chat/files/${addon}/${key}?reader=${reader}`, {
     method: "PUT", body, headers: { authorization: `Bearer ${token}`, "content-type": type } }), e);
 }
 
-function get(e, { addon = "bambu", key = KEY, initData = signed() } = {}) {
+function get(e, { addon = "printer", key = KEY, initData = signed() } = {}) {
   return relay.fetch(new Request(`https://relay.test/app/chat/files/${addon}/${key}`, {
     headers: initData ? { authorization: `tma ${initData}` } : {} }), e);
 }

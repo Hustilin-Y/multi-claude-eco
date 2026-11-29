@@ -76,6 +76,7 @@ class Feed:
         self.next_look = 0.0
         self.next_extras, self.extras = 0.0, {}  # what other add-ins bring (chat.extras)
         self.waking_since = None          # a message came for it asleep: "waking" until its transcript moves
+        self.screen = None                # whether the chat screen was on when it was built
 
     @property
     def name(self):
@@ -97,19 +98,25 @@ class Feed:
                 later(self.backfill)
 
     def backfill(self):
-        """The last BACKFILL events of the current conversation, in place of what the relay holds."""
+        """The last BACKFILL events of the current conversation, in place of what the relay holds.
+        With the chat screen off, none of the conversation: only what other add-ins bring."""
         try:
             with self.lock:
-                path = current_transcript(self.user, left=self.left)
-                built, cursor, read_to = history(self.user, path, files.size_of(path) if path else 0, None)
+                from multiclaude.addons import chat
+                screen = chat.screen()
+                path = current_transcript(self.user, left=self.left) if screen else None
+                built, cursor, read_to = history(self.user, path, files.size_of(path) if path else 0, None) if screen \
+                    else ([], None, 0)
                 self.transcript, self.transcript_at, self.steps = path, read_to, events.StepBook()
                 self.outbox_at = files.size_of(files.outbox(self.name))
                 self.pending, self.status, self.settings = [], None, None
                 now = time.time()
-                from multiclaude.addons import chat
-                for event in merged(built + chat.backfilled(self.user)):
+                theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
+                for event in merged(built + theirs):
                     self.add(event, now)
-                self.add({"kind": "history", "cursor": cursor}, now)
+                self.screen = screen  # what it was built for: a change builds it afresh (tick)
+                if screen:
+                    self.add({"kind": "history", "cursor": cursor}, now)
                 self.look(now, force=True)
                 self.replace, self.ready, self.next_put = True, True, 0.0
         finally:
@@ -136,8 +143,14 @@ class Feed:
             return
         if not self.ready or not self.lock.acquire(blocking=False):
             return  # still backfilling
+        from multiclaude.addons import chat
+        if chat.screen() != self.screen:  # turned on or off meanwhile: the page's next read builds it afresh
+            self.ready = False
+            self.lock.release()
+            return
         try:
-            self.follow(now)
+            if self.screen:
+                self.follow(now)
             self.look(now)
         finally:
             self.lock.release()
@@ -168,26 +181,30 @@ class Feed:
                     self.add(events.from_outbox(record, self.user.chat_id, names), now)
 
     def look(self, now, force=False):
-        """The session's status, and every LOOK_EVERY its settings and current transcript."""
-        state = self.state()
-        if state != self.status:
+        """The session's status, and every LOOK_EVERY its settings and current transcript. With the
+        chat screen off, only the settings, which carry the tabs other add-ins bring."""
+        from multiclaude.addons import chat
+        screen = chat.screen()
+        state = self.state() if screen else None
+        if screen and state != self.status:
             self.status = state
             self.add({"kind": "status", "state": state[0], "tool": state[1], "since": events.iso(now)}, now)
         if not force and now < self.next_look:
             return
         self.next_look = now + LOOK_EVERY
         if force or now >= self.next_extras:
-            from multiclaude.addons import chat
             self.next_extras, self.extras = now + EXTRAS_EVERY, chat.extras(self.user)
         snap = usage.snapshot(self.user) or {}
         model, effort = usage.model_and_effort(snap)
         _, _, percent = usage.context(snap)
         settings = {"model": model_alias(model), "model_name": model, "effort": effort,
-                    "context_pct": None if percent is None else round(percent),
+                    "context_pct": None if percent is None else round(percent), "screen": screen,
                     "bot": bot.name(), "bot_username": config.read().get("username"), **self.extras}
         if settings != self.settings:
             self.settings = settings
             self.add({"kind": "settings", **settings}, now)
+        if not screen:
+            return
         path = current_transcript(self.user, snap, self.left)
         if path and path != self.transcript:
             log(f"{self.name}: the chat follows {os.path.basename(path)}")

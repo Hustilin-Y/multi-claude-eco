@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Control panel</title>
+<title></title>
 <!-- Telegram's Mini App script (telegram.org/js/telegram-web-app.js?64), served from here:
      some networks block telegram.org, and then the page can't tell who opened it. -->
 <script src="telegram-web-app.js"></script>
@@ -11,16 +11,16 @@
 <link rel="stylesheet" href="chat.css">
 </head>
 <body>
-<!-- The tab bar shows only while the chat add-in is on (chat.js). -->
+<!-- The tab bar shows only while the chat add-in is on and there's a tab besides the panel (chat.js). -->
 <nav id="tabs" class="tabs" role="tablist" hidden>
-  <button type="button" role="tab" data-tab="chat">Chat</button>
-  <button type="button" role="tab" data-tab="panel">Panel</button>
+  <button type="button" role="tab" data-tab="chat" data-i18n="tab.chat" hidden></button>
+  <button type="button" role="tab" data-tab="panel" data-i18n="tab.panel"></button>
 </nav>
 <main id="panel">
-  <p id="status" class="status">Loading…</p>
+  <p id="status" class="status" data-i18n="status.loading">Loading…</p>
   <p id="notice" class="notice" hidden></p>
   <div id="sections"></div>
-  <button id="home-screen" class="wide" hidden>Add to home screen</button>
+  <button id="home-screen" class="wide" data-i18n="home.add" hidden></button>
 </main>
 <div id="chat" class="chat" hidden>
   <header class="chat-head">

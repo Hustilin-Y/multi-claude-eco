@@ -1,5 +1,4 @@
-// The chat's part of the relay (src/chat.js), mounted while env.ADDONS names chat. IDs in brackets are
-// the acceptance criteria of docs/chat-miniapp/ACCEPTANCE.md.
+// The chat's part of the relay (src/chat.js), mounted while env.ADDONS names chat.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
@@ -64,11 +63,11 @@ test("a message is queued for the VM with who sent it, when, and the init data t
   assert.equal(reply.status, 202);
   assert.deepEqual(await reply.json(), { queued_at: NOW / 1000 });
   assert.deepEqual(sentChats(vm), [{ envelope_id: `chat:${ALICE}:${CID}`, type: "chat",
-    payload: { init_data: initData, client_id: CID, text: "hello\nthere", queued_at: NOW / 1000 } }]);  // [AC-3.9]
+    payload: { init_data: initData, client_id: CID, text: "hello\nthere", queued_at: NOW / 1000 } }]);
 });
 
 test("a retry is the same envelope, and the same id from two people two envelopes", async (t) => {
-  // [AC-2.4] The relay keeps one while it waits for the VM; the router drops one it already took.
+  // The relay keeps one while it waits for the VM; the router drops one it already took.
   const { queue, env } = await chatRelay(t);
   await send(env);
   await send(env);
@@ -90,7 +89,6 @@ test("what isn't a message is turned away", async (t) => {
 });
 
 test("a stranger gets 403 everywhere, and nothing is queued or kept for them", async (t) => {
-  // [AC-11.1]
   const { vm, queue, env } = await chatRelay(t);
   const initData = signed({ id: STRANGER });
   for (const [path, body] of [["send", { client_id: CID, text: "hi" }], ["feed", { after: 0 }], ["history", { cursor: null }]]) {
@@ -109,7 +107,6 @@ test("before the router has said who's on the bot, nobody gets in", async (t) =>
 });
 
 test("someone newly paired gets in once the router puts the list, and someone removed is out", async (t) => {
-  // [AC-11.5]
   const { env } = await chatRelay(t, { members: [ALICE] });
   assert.equal((await send(env, "hi", { initData: signed({ id: BOB }) })).status, 403);
   await relay.fetch(fromVm("members", { ids: [String(ALICE), String(BOB)] }), env);
@@ -119,7 +116,6 @@ test("someone newly paired gets in once the router puts the list, and someone re
 });
 
 test("init data with a wrong hash or over a day old gets 401", async (t) => {
-  // [AC-11.2]
   const { vm, env } = await chatRelay(t);
   for (const initData of [signed({ token: "999:another-bot" }), signed({ authDate: NOW / 1000 - 25 * 3600 }),
     signed().replace("query_id=AAH", "query_id=AAX")]) {
@@ -130,7 +126,6 @@ test("init data with a wrong hash or over a day old gets 401", async (t) => {
 });
 
 test("init data two hours old reads the feed but can't send", async (t) => {
-  // [AC-11.4]
   const { vm, env } = await chatRelay(t);
   const old = signed({ authDate: NOW / 1000 - 2 * 3600 });
   await relay.fetch(fromVm(String(ALICE), { events: [event(1)] }), env);
@@ -144,7 +139,6 @@ test("init data two hours old reads the feed but can't send", async (t) => {
 });
 
 test("a body naming another person changes nothing: it is always the signer's own feed", async (t) => {
-  // [AC-11.3]
   const { vm, env } = await chatRelay(t);
   await relay.fetch(fromVm(String(BOB), { events: [event(1, "assistant_message", { markdown: "Bob's secret" })] }), env);
   await relay.fetch(fromVm(String(ALICE), { events: [event(1)] }), env);
@@ -156,7 +150,6 @@ test("a body naming another person changes nothing: it is always the signer's ow
 });
 
 test("the 21st message in a minute is told to slow down and isn't queued", async (t) => {
-  // [AC-12.3]
   const { vm, env } = await chatRelay(t);
   for (let n = 0; n < SENDS_PER_MINUTE; n++) {
     const id = `0b9f3c2e-5d4a-4c1b-9e8f-${String(n).padStart(12, "0")}`;
@@ -218,7 +211,7 @@ test("the relay keeps a person's last 200 events for a day, the last 50 for a fi
 });
 
 test("a cleared event drops the old conversation, and a backfill replaces what was kept", async (t) => {
-  // [AC-6.2] Nothing of the old conversation stays on the relay.
+  // Nothing of the old conversation stays on the relay.
   const { queue, env } = await chatRelay(t);
   await relay.fetch(fromVm(String(ALICE), { events: [event(1), event(2)] }), env);
   await relay.fetch(fromVm(String(ALICE), { events: [{ seq: 3, kind: "cleared", at: "x" }, event(4)] }), env);
@@ -280,7 +273,7 @@ test("while the chat add-in is off, its routes aren't there", async (t) => {
 });
 
 test("a message to another add-in's model carries its target; anything that isn't one is turned away", async (t) => {
-  // [AC-X3] The same checks as any message: signature, members, rate, then the router's.
+  // The same checks as any message: signature, members, rate, then the router's.
   const { vm, env } = await chatRelay(t);
   assert.equal((await send(env, "hi", { extra: { target: "ext:m1" } })).status, 202);
   assert.equal(sentChats(vm)[0].payload.target, "ext:m1");
@@ -290,7 +283,6 @@ test("a message to another add-in's model carries its target; anything that isn'
 });
 
 test("an add-in's state for its tab is kept once per add-in, the newest, up to 64 KB", async (t) => {
-  // [AC-X4]
   const { queue, env } = await chatRelay(t);
   const state = (seq, runs) => ({ seq, kind: "addon_state", addon: "ext", at: "x", state: { runs } });
   await relay.fetch(fromVm(String(ALICE), { events: [event(1), state(2, ["a"]), event(3), state(4, ["b".repeat(40_000)])] }), env);
@@ -307,7 +299,7 @@ test("an add-in's state for its tab is kept once per add-in, the newest, up to 6
 });
 
 test("a form's request to improve a field carries its action, field and values; anything else is turned away", async (t) => {
-  // [AC-F3.1] Every check a message gets, then a chat envelope of kind assist.
+  // Every check a message gets, then a chat envelope of kind assist.
   const { vm, env } = await chatRelay(t);
   const request = { kind: "assist", action: "ext:launch", field: "task", values: { task: "look", private: true } };
   assert.equal((await send(env, "look", { extra: request })).status, 202);

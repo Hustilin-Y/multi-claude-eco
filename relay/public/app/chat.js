@@ -5,17 +5,21 @@
  * long-polled like the control panel's snapshot. The model and effort chips send the control panel's
  * own taps. The conversation's state is in chatfeed.js, the Markdown in markdown.js.
  *
- * The tab bar shows only while the chat add-in is on: the router's Chat button opens the page with
- * ?tab=chat, and the control panel's snapshot lists the add-ins that are on.
+ * The chat screen shows only while config.json turns it on ("chat": {"screen": true}, the settings
+ * event's "screen"); the router's Chat button then opens the page with ?tab=chat. The tab bar shows
+ * while the chat add-in is on (the control panel's snapshot lists the add-ins that are on) and there's
+ * a tab besides the Panel: the Chat, or one another add-in brings.
  *
  * Other add-ins may bring tabs (an ES module of theirs at addons/<add-in>/tab.js, given mount(root, api)),
  * models (a message to one goes to that add-in, never to the assistant: the composer's target) and
- * actions (a form that fills the composer), all listed in the settings event (chat add-in, X1–X6).
+ * actions (a form that fills the composer), all listed in the settings event.
+ * The tab bar and the tabs speak the page's language (i18n.js); the chat screen's words are English.
  */
-import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, backRouter, busy, tabBack, composerCheck, enterSends,
-  fileGetter, fileSize, fillTemplate, localMessage,
-  modelGroups, newConversation, setState, sourceLabel, statusText, switchOutcome, targetBusy, targetStatusText }
+import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, backRouter, busy, chatScreen, tabBack,
+  composerCheck, enterSends, fileGetter, fileSize, fillTemplate, guarded, localMessage,
+  modelGroups, newConversation, setState, sourceLabel, statusText, switchOutcome, tabTitle, targetBusy, targetStatusText }
   from "./chatfeed.js";
+import { lang, onLang, t } from "./i18n.js";
 import { render as renderMarkdown } from "./markdown.js";
 
 const tg = window.Telegram?.WebApp;
@@ -50,14 +54,15 @@ const back = backRouter({ show: () => tg.BackButton?.show(), hide: () => tg.Back
 const timings = [];
 const shownHtml = new WeakMap();       // item -> [markdown, its HTML], so a message is rendered once
 
+const openedOnChat = new URLSearchParams(location.search).get("tab") === "chat";  // the Chat button opened it
+
 start();
 
 function start() {
   if (!tg?.initData) return;  // the control panel says what's wrong
-  const wanted = new URLSearchParams(location.search).get("tab") === "chat";
-  if (wanted) enableChat(true);
+  if (openedOnChat) enableChat(true);
   readSnapshot().then(() => {
-    if (snapshot?.addons?.includes("chat")) enableChat(wanted);
+    if (snapshot?.addons?.includes("chat")) enableChat(openedOnChat);
   }).catch(() => {});
 }
 
@@ -65,14 +70,37 @@ function start() {
 
 function enableChat(select) {
   if (chatOn) {
-    if (select) showTab("chat");
+    if (select && screenOn()) showTab("chat");
     return;
   }
   chatOn = true;
-  $("tabs").hidden = false;
   for (const button of document.querySelectorAll("#tabs [data-tab]")) button.addEventListener("click", () => showTab(button.dataset.tab));
   setUp();
   showTab(select ? "chat" : "panel");
+  drawTabs();
+  if (!select) peek();
+}
+
+function screenOn() {
+  return chatScreen(conversation.settings, openedOnChat);
+}
+
+/* A read or two of the feed while the Panel shows, for the tabs other add-ins bring (its settings
+ * event). The first gives what the relay holds, which may have no settings among its last events;
+ * the second waits at the relay for what the router builds, which starts with them. With the chat
+ * screen off the router puts nothing of the conversation on it. */
+async function peek() {
+  try {
+    for (let read = 0; read < 2 && !conversation.settings; read += 1) {
+      const answer = await relay("chat/feed", { after: read ? conversation.lastSeq : 0 });
+      if (polling) return;  // a tab opened meanwhile, and reads the feed itself
+      apply(conversation, answer.events, read === 0);
+      draw();
+      tellTabs();
+    }
+  } catch {
+    // the tabs come with the next read, once a tab is opened
+  }
 }
 
 /* Chat, Panel, or an add-in's tab. Every tab but the Panel fills the screen and reads the feed. */
@@ -89,12 +117,14 @@ function showTab(tab) {
   if (tab === "chat") scrollToEnd();
 }
 
-/* The tabs other add-ins bring, as the settings event lists them, after Chat and Panel. */
+/* The tabs other add-ins bring, as the settings event lists them, after Chat and Panel; the Chat
+ * button while its screen is on, and the bar while it has more than the Panel. */
 function drawTabs() {
+  const screen = screenOn();
   const listed = conversation.settings?.tabs || [];
   for (const tab of listed) {
     if (addonTabs.has(tab.id)) continue;
-    const button = el("button", { type: "button", role: "tab", onclick: () => showTab(tab.id) }, tab.title);
+    const button = el("button", { type: "button", role: "tab", onclick: () => showTab(tab.id) });
     button.dataset.tab = tab.id;
     const root = el("section", { className: "addon-tab", hidden: true });
     $("tabs").append(button);
@@ -102,12 +132,19 @@ function drawTabs() {
     addonTabs.set(tab.id, { tab, button, root, mounted: false, listeners: [], shown: undefined });
   }
   for (const [id, entry] of addonTabs) {
-    if (listed.some((tab) => tab.id === id)) continue;
+    if (listed.some((tab) => tab.id === id)) {
+      entry.tab = listed.find((tab) => tab.id === id);
+      entry.button.textContent = tabTitle(entry.tab, lang());
+      continue;
+    }
     entry.button.remove();
     entry.root.remove();
     addonTabs.delete(id);
-    if (currentTab === id) showTab("chat");
+    if (currentTab === id) showTab(screen ? "chat" : "panel");
   }
+  document.querySelector('#tabs [data-tab="chat"]').hidden = !screen;
+  $("tabs").hidden = !(screen || addonTabs.size);
+  if (!screen && currentTab === "chat") showTab("panel");
 }
 
 /* An add-in's tab module, loaded from the relay the first time its tab shows: mount(root, api). It
@@ -122,9 +159,13 @@ async function mountTab(entry) {
       if (conversation.addonStates[addon] !== undefined) listener(conversation.addonStates[addon]);
     },
     fill(text) {
+      if (!screenOn()) return;  // no composer while the chat screen is off
       showTab("chat");
       fillComposer(text);
     },
+    /* The page's language ("en", "ru" or "uk"), and fn(code) whenever it changes: what stops it. */
+    lang,
+    onLang: (listener) => onLang(guarded(listener, addon)),
     /* Send the add-in a request (chat_tab_action): {text} or {error}. Every check a message gets. */
     async request(id, values = {}) {
       const clientId = crypto.randomUUID();
@@ -148,7 +189,7 @@ async function mountTab(entry) {
     const module = await import(new URL(entry.tab.module, location.href).href);
     module.mount(entry.root, api);
   } catch (error) {
-    entry.root.replaceChildren(el("p", { className: "chat-refused" }, `This tab couldn't load (${error.message}).`));
+    entry.root.replaceChildren(el("p", { className: "chat-refused" }, t("tab.failed", { error: error.message })));
   }
 }
 
@@ -172,6 +213,7 @@ function setUp() {
   if (tg.isVersionAtLeast?.("8.0") && ["ios", "android"].includes(tg.platform)) tg.requestFullscreen?.();
   tg.disableVerticalSwipes?.();
   tg.onEvent?.("themeChanged", themed);
+  onLang(drawTabs);  // the tabs' titles in the new language
   tg.onEvent?.("backButtonClicked", () => { if (!back.press()) sheetClose?.(); });
   themed();
   $("chat-text").placeholder = STRINGS.placeholder;

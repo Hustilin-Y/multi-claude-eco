@@ -26,7 +26,7 @@ Add-ins are in the repo but off until the owner turns them on. The core works fu
 | Add-in | What it does | What it needs |
 | --- | --- | --- |
 | [slack](addons/slack/README.md) | People talk to their assistant from a Slack DM too | The relay, a Slack app |
-| [chat](addons/chat/README.md) | A chat screen in the Mini App, next to the control panel, with model and effort pickers, rich Markdown, the assistant's steps and a Stop button, onto the same assistant as the Telegram chat | The relay |
+| [chat](addons/chat/README.md) | Other add-ins' tabs in the Mini App, next to the control panel, and, when `config.json` turns it on, a chat screen there with model and effort pickers, rich Markdown, the assistant's steps and a Stop button, onto the same assistant as the Telegram chat | The relay |
 | [siri](addons/siri/README.md) | People talk to their assistant through Siri, with an Apple Shortcut | The relay, Apple's Shortcuts app |
 | [voice-notes](addons/voice-notes/README.md) | Voice notes are transcribed with Whisper before the assistant gets them | uv, about 1 GB of disk |
 | [stickers](addons/stickers/README.md) | Stickers reach the assistant as a picture, animated ones as a grid of frames, not only as their emoji | uv, about 100 MB of disk |
@@ -167,7 +167,7 @@ The login is kept in `~/.config/claude-usage/credentials.json` and refreshes by 
 
 ### The control panel and the relay
 
-`/config` opens the control panel, a Telegram Mini App where each person sees their usage and what their scheduled jobs did, and changes their model, effort, name, timezone, scheduled jobs and MCP servers. The owner also sees the machine's health there. It is served by the relay, a Cloudflare Worker on the free plan, which also holds the panel's taps until the router collects them, so nothing is lost while the machine is offline. The router connects out to it, so nothing on the machine is reachable from the internet.
+`/config` opens the control panel, a Telegram Mini App where each person sees their usage and what their scheduled jobs did, and changes their model, effort, name, timezone, scheduled jobs and MCP servers. It speaks English, Russian or Ukrainian: Telegram's language at first, then the one chosen in Profile. The owner also sees the machine's health there. It is served by the relay, a Cloudflare Worker on the free plan, which also holds the panel's taps until the router collects them, so nothing is lost while the machine is offline. The router connects out to it, so nothing on the machine is reachable from the internet.
 
 1. In Cloudflare, create an API token from the **Edit Cloudflare Workers** template, and note your account id.
 2. Save them, readable only by you:
@@ -250,7 +250,7 @@ A person's entry in `users.json` can also hold `"timezone"` (an IANA name such a
 | `/mcp`, `/mcp add …`, `/mcp login name`, `/mcp remove name` … | Your MCP servers, with Claude Code's syntax (`/mcp help` lists it all). Never shared: each person connects their own accounts. `/mcp login` sends a sign-in link and takes the address your browser lands on. |
 | `/reload-plugins`, `/reload-plugins --force` | Reloads your assistant's plugins, skills and MCP servers once it's idle. A reload that changes MCP tools costs the prompt cache, so Claude Code holds it back until it comes with `--force`. Not in Telegram's command menu, which takes no hyphens. |
 | `/help` | What you can send the bot, the other ways you can reach it, and these commands. Then your assistant sends what it can do with your MCP servers. |
-| `/config` | A button that opens the control panel (so does the **Panel** button by the message box): model and effort, context and plan limits, your scheduled jobs (pause, resume, delete) and what they did (each run's outcome, cost and the start of its answer, with today's and the week's totals), your MCP servers (reconnect, sign in, turn off), your plugins and skills (on or off, as `/plugin enable|disable` and `/skills on|off`), and your name and timezone. The owner also sees the machine: CPU, memory, swap and disks with their last 24 hours, the alerts standing, the router and each assistant, and the programs using the most memory. It needs the relay. |
+| `/config` | A button that opens the control panel (so does the **Panel** button by the message box): model and effort, context and plan limits, your scheduled jobs (pause, resume, delete) and what they did (each run's outcome, cost and the start of its answer, with today's and the week's totals), your MCP servers (reconnect, sign in, turn off), your plugins and skills (on or off, as `/plugin enable|disable` and `/skills on|off`), and your name, timezone and the panel's language (English, Russian or Ukrainian). The owner also sees the machine: CPU, memory, swap and disks with their last 24 hours, the alerts standing, the router and each assistant, and the programs using the most memory. It needs the relay. |
 
 With `default`, `/model` and `/effort` write `model` or `effortLevel` into that person's `~/workspaces/<name>/.claude/settings.json`, which wins over the shared `~/.claude/settings.json`; the shared file is never changed. `max` effort can only be set for one session, because Claude Code doesn't save it.
 

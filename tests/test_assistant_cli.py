@@ -880,7 +880,7 @@ esac
 
 
 def test_relay_deploy_uploads_the_page_files_of_the_add_ins_that_are_on(home):
-    """[AC-X0] An add-in's relay-public/ goes up with the page; one turned off leaves nothing there."""
+    """An add-in's relay-public/ goes up with the page; one turned off leaves nothing there."""
     shutil.copytree(BIN.parent / "relay" / "public", home.root / "relay" / "public",
                     ignore=shutil.ignore_patterns("addons"))
     shutil.copy(BIN.parent / "relay" / "wrangler.toml", home.root / "relay" / "wrangler.toml")

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { duration, moment, money, outcomeOf, runFacts, size, tallyText } from "../public/app/format.js";
+import { setLang } from "../public/app/i18n.js";
 
 const NOW = Date.UTC(2026, 9, 13, 12, 0);  // Tue 13 Oct 2026, 15:00 in Athens
 const at = (utc) => Date.parse(utc) / 1000;
@@ -24,6 +25,7 @@ test("each outcome has its word and its dot", () => {
   assert.deepEqual(outcomeOf({ outcome: "failed" }), { label: "Failed", dot: "failed" });
   assert.deepEqual(outcomeOf({ outcome: "skipped" }), { label: "Skipped, the run before was still going", dot: "warn" });
   assert.deepEqual(outcomeOf({ outcome: "new-one" }), { label: "new-one", dot: "" });
+  assert.deepEqual(outcomeOf({ outcome: "toString" }), { label: "toString", dot: "" });
 });
 
 test("a tally counts runs, failures and cost, leaving out what's nought", () => {
@@ -56,4 +58,31 @@ test("a size reads in MB, then in GB with one decimal while it has one, as the V
   assert.equal(size(8192), "8 GB");
   assert.equal(size(98_100), "95.8 GB");
   assert.equal(size(102_400), "100 GB");
+});
+
+test("in Russian and Ukrainian a run, a tally and an outcome read in that language", () => {
+  const run = { started: at("2026-10-13T05:00:00Z"), finished: at("2026-10-13T05:04:10Z"), outcome: "sent", cost: 0.123 };
+  setLang("ru");
+  assert.equal(runFacts(run, ATHENS, NOW), "сегодня 08:00 · Отправлено · $0.12 · 4 мин");
+  assert.equal(tallyText({ runs: 3, failed: 1, cost: 0.42 }), "3 запуска · с ошибкой: 1 · $0.42");
+  assert.equal(tallyText({ runs: 0, failed: 0, cost: 0 }), "Запусков нет");
+  setLang("uk");
+  assert.equal(runFacts(run, ATHENS, NOW), "сьогодні 08:00 · Надіслано · $0.12 · 4 хв");
+  assert.equal(tallyText({ runs: 5, failed: 0, cost: 0 }), "5 запусків");
+  setLang("en");
+});
+
+test("in Russian and Ukrainian durations, sizes and days are theirs, with a decimal comma", () => {
+  setLang("ru");
+  assert.equal(duration(3 * 3600 + 600), "3 ч 10 мин");
+  assert.equal(duration(26 * 3600), "1 дн. 2 ч");
+  assert.equal(size(1500), "1,5 ГБ");
+  assert.equal(size(513.4), "513 МБ");
+  assert.equal(moment(at("2026-10-12T18:00:00Z"), ATHENS, NOW), "вчера 21:00");
+  const further = moment(at("2026-10-18T07:00:00Z"), ATHENS, NOW);
+  assert.ok(further.includes("18") && further.endsWith(", 10:00") && !/Sun|Oct/.test(further), further);
+  setLang("uk");
+  assert.equal(duration(240), "4 хв");
+  assert.equal(moment(at("2026-10-14T06:00:00Z"), ATHENS, NOW), "завтра 09:00");
+  setLang("en");
 });

@@ -1,7 +1,6 @@
 """Tests for the chat add-in (lib/multiclaude/addons/chat): what tg keeps in the outbox, messages
 from the Mini App, the feed built from the transcript and the outbox, secrets kept off it, the
-memory it may use, and nothing of it while the add-in is off. IDs in brackets are the acceptance
-criteria of docs/chat-miniapp/ACCEPTANCE.md."""
+memory it may use, and nothing of it while the add-in is off."""
 import json
 import os
 import time
@@ -11,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ALICE_CHAT, BOB_CHAT, RELAY, TOKEN, append, channel, signed, write_json
+from conftest import ALICE_CHAT, BOB_CHAT, RELAY, TOKEN, append, channel, read_json, signed, write_json
 
 CID = "0b9f3c2e-5d4a-4c1b-9e8f-7a6b5c4d3e2f"
 OTHER_CID = "1c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30"
@@ -24,6 +23,7 @@ def chat(r, desk, addons_on, monkeypatch):
     """The chat add-in on for the router, with the relay set up, every PUT on it recorded in
     chat.puts as (path, body), and background work done at once."""
     addons_on("chat")
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "chat": {"screen": True}})  # the chat screen on
     from multiclaude.addons import chat
     from multiclaude.addons.chat import events, feed, files
     from multiclaude.router import relay_entrance
@@ -62,7 +62,6 @@ def copy_text(blocks):
 
 
 def test_a_message_from_the_mini_app_is_shown_in_the_dm_and_typed_into_the_assistant(r, desk, chat, monkeypatch):
-    """[AC-2.3]"""
     alice = desk.users["alice"]
     desk.relay_inbound(message("hello\nsecond line"))
 
@@ -84,7 +83,7 @@ def test_a_message_from_the_mini_app_is_shown_in_the_dm_and_typed_into_the_assis
 
 
 def test_a_retry_is_taken_once_and_the_same_id_from_two_people_twice(r, desk, chat):
-    """[AC-2.4] The relay forgets an envelope once the router has it, so a retry comes again."""
+    """The relay forgets an envelope once the router has it, so a retry comes again."""
     desk.relay_inbound(message())
     desk.relay_inbound(message())
     desk.relay_inbound(message(chat=BOB_CHAT))
@@ -95,7 +94,6 @@ def test_a_retry_is_taken_once_and_the_same_id_from_two_people_twice(r, desk, ch
 
 
 def test_a_long_message_is_cut_in_the_dm_but_reaches_the_assistant_whole(r, desk, chat):
-    """[AC-2.14]"""
     text = "x" * 10_000
     desk.relay_inbound(message(text))
 
@@ -107,14 +105,13 @@ def test_a_long_message_is_cut_in_the_dm_but_reaches_the_assistant_whole(r, desk
 
 
 def test_a_message_never_switches_model_or_effort(r, desk, chat):
-    """[AC-3.9]"""
     desk.relay_inbound(message("hi", model="haiku", effort="max"))
 
     assert [type(w).__name__ for w in desk.users["alice"].queue] == ["Deliver"]
 
 
 def test_a_model_picked_before_a_message_switches_before_it(r, desk, chat, panel):
-    """[AC-3.2] The chip sends the control panel's own tap; the queue keeps the order."""
+    """The chip sends the control panel's own tap; the queue keeps the order."""
     from conftest import tap
     tap(panel, "model", target="sonnet", keep=False)
     desk.relay_inbound(message("after the switch"))
@@ -125,7 +122,6 @@ def test_a_model_picked_before_a_message_switches_before_it(r, desk, chat, panel
 @pytest.mark.parametrize("init_data", [signed(ALICE_CHAT, token="999:another-bot"),
                                        signed(ALICE_CHAT, auth_date=int(time.time()) - 25 * 3600)])
 def test_a_message_telegram_didnt_sign_for_this_bot_or_lately_is_ignored(r, desk, chat, init_data):
-    """[AC-11.2]"""
     envelope = message()
     envelope["payload"]["init_data"] = init_data
     desk.relay_inbound(envelope)
@@ -134,7 +130,7 @@ def test_a_message_telegram_didnt_sign_for_this_bot_or_lately_is_ignored(r, desk
 
 
 def test_a_message_signed_two_hours_before_it_was_queued_is_refused(r, desk, chat):
-    """[AC-11.4] Reads may use a day-old signature; a message, which runs as an admin, an hour-old one."""
+    """Reads may use a day-old signature; a message, which runs as an admin, an hour-old one."""
     now = time.time()
     desk.relay_inbound(message(signed_at=now - 2 * 3600, queued_at=now))
 
@@ -142,7 +138,7 @@ def test_a_message_signed_two_hours_before_it_was_queued_is_refused(r, desk, cha
 
 
 def test_a_message_that_waited_at_the_relay_while_the_machine_was_offline_still_goes(r, desk, chat):
-    """[AC-12.2] Signed 5 hours ago, queued then; the router is back now."""
+    """Signed 5 hours ago, queued then; the router is back now."""
     now = time.time()
     desk.relay_inbound(message("sent while offline", signed_at=now - 5 * 3600, queued_at=now - 5 * 3600 + 60))
     desk.relay_inbound(message("too old", client_id=OTHER_CID, signed_at=now - 25 * 3600, queued_at=now - 25 * 3600))
@@ -219,7 +215,6 @@ def shown(chat, kind=None):
 
 
 def test_a_tool_call_is_one_step_a_tg_answer_one_message_and_thinking_nothing(r, desk, chat):
-    """[AC-4.3]"""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
     append(path, said("[Telegram from Alice · msg 5 · 2026-11-14 10:00 UTC] My message is pasted below; it is my own "
@@ -271,7 +266,6 @@ SECRETS = ("ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123\n"
 
 
 def test_secrets_in_a_result_are_masked(chat):
-    """[AC-4.4]"""
     events, steps = chat.events, chat.events.StepBook()
     events.from_entry(called("t1", "Bash", {"command": "printenv; cat notes"}, 1), steps)
     (step,) = events.from_entry(answered("t1", SECRETS, 2), steps)
@@ -283,7 +277,7 @@ def test_secrets_in_a_result_are_masked(chat):
 
 
 def test_a_secret_across_the_2_kb_cut_is_masked_before_the_cut(chat):
-    """[AC-4.4] Masking runs on the whole text; a cut through the key would leave half of it unmatched."""
+    """Masking runs on the whole text; a cut through the key would leave half of it unmatched."""
     events, steps = chat.events, chat.events.StepBook()
     events.from_entry(called("t1", "Bash", {"command": "env"}, 1), steps)
     padding = "x" * (events.RESULT_MAX - 20)
@@ -298,7 +292,6 @@ def test_a_secret_across_the_2_kb_cut_is_masked_before_the_cut(chat):
                                         ("Bash", {"command": "cat ~/.claude/channels/telegram/.env"}),
                                         ("Read", {"file_path": "/srv/app/credentials.json"})])
 def test_a_file_that_may_hold_secrets_shows_no_result(chat, name, data):
-    """[AC-4.4]"""
     events, steps = chat.events, chat.events.StepBook()
     events.from_entry(called("t1", name, data, 1), steps)
     (step,) = events.from_entry(answered("t1", "AKIA… what the file holds", 2), steps)
@@ -307,7 +300,6 @@ def test_a_file_that_may_hold_secrets_shows_no_result(chat, name, data):
 
 
 def test_writing_a_secrets_file_hides_what_was_written_too(chat):
-    """[AC-4.4]"""
     events, steps = chat.events, chat.events.StepBook()
     (call,) = events.from_entry(called("t1", "Write", {"file_path": "/w/.env.local", "content": "KEY=plain-value"}, 1),
                                 steps)
@@ -318,7 +310,7 @@ def test_writing_a_secrets_file_hides_what_was_written_too(chat):
 
 
 def test_a_subagent_is_one_step_however_much_it_did(r, desk, chat):
-    """[AC-4.7] Its own transcript holds its 30 calls; the session's has the one that ran it."""
+    """Its own transcript holds its 30 calls; the session's has the one that ran it."""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
     subagents = Path(alice.tail.dir) / "session" / "subagents"
@@ -336,7 +328,7 @@ def test_a_subagent_is_one_step_however_much_it_did(r, desk, chat):
 
 
 def test_a_jobs_transcript_in_the_same_folder_stays_out(r, desk, chat):
-    """[AC-7.3] A claude -p run writes its own transcript, newer than the session's."""
+    """A claude -p run writes its own transcript, newer than the session's."""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
     append(path, called("t1", "Bash", {"command": "ls"}, 1), answered("t1", "a b", 2))
@@ -353,7 +345,6 @@ def test_a_jobs_transcript_in_the_same_folder_stays_out(r, desk, chat):
 
 
 def test_opening_and_reading_for_ten_minutes_never_wakes_a_sleeping_assistant(r, desk, chat):
-    """[AC-1.6]"""
     alice = desk.users["alice"]
     session_transcript(r, alice)
     r.asleep.mark("alice")
@@ -371,7 +362,7 @@ def test_opening_and_reading_for_ten_minutes_never_wakes_a_sleeping_assistant(r,
 
 
 def test_someone_who_never_opens_the_mini_app_has_nothing_on_the_relay(r, desk, chat):
-    """[AC-1.7] A day of Telegram use, /clear included."""
+    """A day of Telegram use, /clear included."""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
     for n in range(20):
@@ -385,7 +376,6 @@ def test_someone_who_never_opens_the_mini_app_has_nothing_on_the_relay(r, desk, 
 
 
 def test_new_chat_empties_the_outbox_and_tells_the_relay(r, desk, chat):
-    """[AC-6.2]"""
     alice = desk.users["alice"]
     session_transcript(r, alice)
     outbox_record(chat, "alice", "old answer", 700)
@@ -410,7 +400,7 @@ def test_seq_goes_on_after_a_restart_and_a_clear(r, desk, chat):
 
 
 def test_events_wait_for_the_relay_two_hundred_at_most(r, desk, chat, monkeypatch, capsys):
-    """[AC-N1c] The oldest go; the page sees seq jump and reads the feed afresh."""
+    """The oldest go; the page sees seq jump and reads the feed afresh."""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
     open_page(desk, chat)
@@ -453,7 +443,7 @@ def test_a_router_notice_shows_as_a_line_of_its_own_while_the_page_is_open(r, de
 
 
 def test_the_relay_hears_who_may_use_the_chat_when_users_json_changes(r, desk, chat):
-    """[AC-11.5] Within a poll of the router's loop: it rereads users.json on every one."""
+    """Within a poll of the router's loop: it rereads users.json on every one."""
     chat.on_tick(desk, time.time())
     write_json(r.paths.USERS, {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"}})
     desk.load_users()
@@ -472,7 +462,7 @@ def test_while_people_try_it_out_only_they_may_use_it(r, desk, chat):
 
 
 def test_older_history_reads_a_huge_transcript_a_window_at_a_time(r, desk, chat, monkeypatch):
-    """[AC-N1a] A 300 MB transcript: the backfill and three scrolls up read at most 4 MB each, and
+    """A 300 MB transcript: the backfill and three scrolls up read at most 4 MB each, and
     the router's memory stays under 20 MB."""
     alice = desk.users["alice"]
     path = session_transcript(r, alice)
@@ -528,7 +518,7 @@ def test_older_history_reads_a_huge_transcript_a_window_at_a_time(r, desk, chat,
 
 
 def test_a_huge_line_running_past_a_window_isnt_read_to_its_end(chat, tmp_path, monkeypatch):
-    """[AC-N1a] A last line of 20 MB with no newline early on: the window's read stops soon past its end."""
+    """A last line of 20 MB with no newline early on: the window's read stops soon past its end."""
     files, read = chat.files, []
     path = tmp_path / "t.jsonl"
     with open(path, "wb") as f:
@@ -585,7 +575,7 @@ def outbox(tg, name="alice"):
 
 
 def test_what_tg_sends_on_stdin_is_kept_exactly(tg_chat):
-    """[AC-2.12] tg send <<'EOF' with 3,000 characters and a code block."""
+    """tg send <<'EOF' with 3,000 characters and a code block."""
     start = "Report:\n\n```python\nprint('hi')\n```\n"
     text = start + "a" * (3000 - len(start))
     tg_chat("send", stdin=text, env=ALICE)
@@ -596,7 +586,7 @@ def test_what_tg_sends_on_stdin_is_kept_exactly(tg_chat):
 
 
 def test_text_from_a_command_and_a_file_are_kept_as_sent(tg_chat, tmp_path):
-    """[AC-2.12] tg send "$(cat report.md)" and tg send --file x.png "caption"."""
+    """tg send "$(cat report.md)" and tg send --file x.png "caption"."""
     picture = tmp_path / "x.png"
     picture.write_bytes(b"\x89PNG" + b"0" * 96)
     tg_chat("send", "# Report\n\n- one\n- two", env=ALICE)
@@ -630,7 +620,7 @@ def test_a_message_to_another_person_is_kept_with_where_it_went(tg_chat):
 
 
 def test_an_outbox_that_cant_be_written_never_fails_the_send(tg_chat):
-    """[AC-2.13] Here the outbox's folder is a file, which stops root as well as anyone."""
+    """Here the outbox's folder is a file, which stops root as well as anyone."""
     (tg_chat.root / "state" / "chat").mkdir(parents=True)
     (tg_chat.root / "state" / "chat" / "outbox").write_text("not a folder")
 
@@ -642,7 +632,7 @@ def test_an_outbox_that_cant_be_written_never_fails_the_send(tg_chat):
 
 
 def test_jobs_notify_and_scripts_keep_nothing(tg_chat):
-    """[AC-7.3] A job's answer, and anything sent without an assistant behind it, isn't the conversation."""
+    """A job's answer, and anything sent without an assistant behind it, isn't the conversation."""
     tg_chat("send", "from a job", env={**ALICE, "ASSISTANT_JOB": "1"})
     tg_chat("send", "from assistant notify", env={"ASSISTANT_USER": ""})
 
@@ -650,7 +640,6 @@ def test_jobs_notify_and_scripts_keep_nothing(tg_chat):
 
 
 def test_the_outbox_turns_over_at_5_mb(tg_chat):
-    """[AC-N1c]"""
     folder = tg_chat.root / "state" / "chat" / "outbox"
     folder.mkdir(parents=True)
     (folder / "alice.jsonl").write_text("{}\n" * (5 * 1024 * 1024 // 3 + 1))
@@ -695,7 +684,7 @@ def test_slash_chat_offers_a_button_that_opens_it(r, desk, chat):
     assert desk.users["alice"].queue == []
 
 
-# --- what other add-ins bring to the chat (X1–X6) -------------------------------------------------
+# --- what other add-ins bring to the chat -------------------------------------------------
 
 class Ext:
     """A stand-in add-in "ext" that extends the chat, recording what reaches it."""
@@ -745,12 +734,11 @@ def ext(r, chat, monkeypatch):
     real = addons._module
     monkeypatch.setattr(addons, "ALL", (*addons.ALL, "ext"))
     monkeypatch.setattr(addons, "_module", lambda name: fake if name == "ext" else real(name))
-    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"]})
+    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"], "chat": {"screen": True}})
     return fake
 
 
 def test_an_add_ins_tabs_models_and_actions_are_in_the_settings(r, desk, chat, ext):
-    """[AC-X1, AC-X2, AC-X5]"""
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
 
@@ -762,7 +750,6 @@ def test_an_add_ins_tabs_models_and_actions_are_in_the_settings(r, desk, chat, e
 
 
 def test_with_the_add_in_off_the_chat_offers_none_of_it(r, desk, chat):
-    """[AC-X1]"""
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
 
@@ -771,7 +758,7 @@ def test_with_the_add_in_off_the_chat_offers_none_of_it(r, desk, chat):
 
 
 def test_a_message_to_a_target_goes_to_its_add_in_and_not_the_assistant(r, desk, chat, ext):
-    """[AC-X3] Checked like any message, then no copy in the DM, no Inbound, nothing woken."""
+    """Checked like any message, then no copy in the DM, no Inbound, nothing woken."""
     alice = desk.users["alice"]
     session_transcript(r, alice)
     r.asleep.mark("alice")
@@ -788,7 +775,6 @@ def test_a_message_to_a_target_goes_to_its_add_in_and_not_the_assistant(r, desk,
 
 
 def test_a_target_nobody_takes_says_so(r, desk, chat, ext):
-    """[AC-X3]"""
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
     ext.takes = False
@@ -801,7 +787,7 @@ def test_a_target_nobody_takes_says_so(r, desk, chat, ext):
 
 
 def test_a_message_signed_long_ago_doesnt_reach_a_target_either(r, desk, chat, ext):
-    """[AC-X3] The same checks as any message."""
+    """The same checks as any message."""
     now = time.time()
     desk.relay_inbound(message("late", target="ext:m1", signed_at=now - 2 * 3600, queued_at=now))
     desk.relay_inbound(message("odd", client_id=OTHER_CID, target="../etc"))
@@ -810,7 +796,6 @@ def test_a_message_signed_long_ago_doesnt_reach_a_target_either(r, desk, chat, e
 
 
 def test_stop_with_a_target_stops_that_add_ins_answer(r, desk, chat, ext):
-    """[AC-X6]"""
     alice = desk.users["alice"]
     alice.turn.busy = True
     desk.relay_inbound(message("/stop", target="ext:m1"))
@@ -820,7 +805,6 @@ def test_stop_with_a_target_stops_that_add_ins_answer(r, desk, chat, ext):
 
 
 def test_an_add_ins_events_reach_the_open_page_and_its_backfill(r, desk, chat, ext, capsys):
-    """[AC-X4]"""
     alice = desk.users["alice"]
     session_transcript(r, alice)
     assert chat.feed_add(alice, {"kind": "model_message", "key": "ext:1", "markdown": "x", "done": False}) is False
@@ -850,7 +834,7 @@ def assist(text="look at the repo", client_id=CID, **extra):
 
 
 def test_a_form_field_is_improved_by_the_add_in_that_brings_it_never_by_the_assistant(r, desk, chat, ext):
-    """[AC-F3.1] The button shows while the add-in has chat_assist; a press reaches it, not the assistant."""
+    """The button shows while the add-in has chat_assist; a press reaches it, not the assistant."""
     alice = desk.users["alice"]
     session_transcript(r, alice)
     open_page(desk, chat)
@@ -868,7 +852,7 @@ def test_a_form_field_is_improved_by_the_add_in_that_brings_it_never_by_the_assi
 
 
 def test_an_add_in_that_cant_improve_it_leaves_the_text_and_says_why(r, desk, chat, ext):
-    """[AC-F3.4] The page keeps the person's text and shows the reason."""
+    """The page keeps the person's text and shows the reason."""
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
     ext.assist_answer = {"error": "the gateway timed out"}
@@ -882,7 +866,6 @@ def test_an_add_in_that_cant_improve_it_leaves_the_text_and_says_why(r, desk, ch
 
 
 def test_without_an_add_in_that_assists_there_is_no_button_and_a_request_goes_nowhere(r, desk, chat):
-    """[AC-F3.1]"""
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
     desk.relay_inbound(assist())
@@ -920,11 +903,11 @@ def test_put_file_puts_the_bytes_for_that_person_and_gives_a_key(chat, desk, tmp
     picture = tmp_path / "snap.jpg"
     picture.write_bytes(b"\xff\xd8jpeg")
 
-    key = chat.put_file(desk.users["alice"], "bambu", picture, "image/jpeg")
+    key = chat.put_file(desk.users["alice"], "printer", picture, "image/jpeg")
 
     assert key is not None and len(key) == 32 and set(key) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
     [(path, token, body, content_type)] = sent
-    assert path == f"/chat/files/bambu/{key}?reader={ALICE_CHAT}"
+    assert path == f"/chat/files/printer/{key}?reader={ALICE_CHAT}"
     assert (token, body, content_type) == (RELAY["relay_token"], b"\xff\xd8jpeg", "image/jpeg")
 
 
@@ -938,10 +921,10 @@ def test_put_file_refuses_without_asking_the_relay(chat, desk, tmp_path, monkeyp
     small = tmp_path / "x.html"
     small.write_bytes(b"<p>")
     alice = desk.users["alice"]
-    assert chat.put_file(alice, "bambu", big, "application/octet-stream") is None
-    assert chat.put_file(alice, "bambu", small, "text/html") is None
+    assert chat.put_file(alice, "printer", big, "application/octet-stream") is None
+    assert chat.put_file(alice, "printer", small, "text/html") is None
     assert chat.put_file(alice, "Bad Name", small, "image/png") is None
-    assert chat.put_file(alice, "bambu", tmp_path / "missing.png", "image/png") is None
+    assert chat.put_file(alice, "printer", tmp_path / "missing.png", "image/png") is None
     assert sent == []
 
 
@@ -953,9 +936,9 @@ def test_put_file_is_none_when_the_relay_refuses_or_is_missing(chat, desk, tmp_p
     def refuse(*a):
         raise OSError("HTTP Error 503")
     monkeypatch.setattr(relay_entrance, "put_file", refuse)
-    assert chat.put_file(desk.users["alice"], "bambu", picture, "image/png") is None
+    assert chat.put_file(desk.users["alice"], "printer", picture, "image/png") is None
     monkeypatch.setattr(relay_entrance, "settings", lambda: {})
-    assert chat.put_file(desk.users["alice"], "bambu", picture, "image/png") is None
+    assert chat.put_file(desk.users["alice"], "printer", picture, "image/png") is None
 
 
 def test_relay_put_file_streams_with_its_length(tmp_path):
@@ -983,3 +966,109 @@ def test_relay_put_file_streams_with_its_length(tmp_path):
     server.shutdown()
     assert got == {"path": "/chat/files/x/k", "auth": "Bearer tok", "type": "image/png", "length": "4000",
                    "body": b"\x89PNG" * 1000}
+
+
+# --- the chat screen off, as it is unless config.json turns it on: the tabs other add-ins bring stay ---
+
+@pytest.fixture
+def hidden(r, chat, ext):
+    """The chat add-in and the stand-in add-in on, with the chat screen off."""
+    write_json(r.paths.CONFIG, {"addons": ["chat", "ext"]})
+    return chat
+
+
+def test_with_the_screen_off_the_button_stays_the_panels_and_help_names_no_chat(r, desk, hidden):
+    from multiclaude.router import panel
+    panel.set_menu_button()
+
+    ((_, params),) = [c for c in r.api_calls if c[0] == "setChatMenuButton"]
+    assert (params["menu_button"]["text"], params["menu_button"]["web_app"]["url"]) == ("Panel", "https://relay.test/app/")
+    assert hidden.help_info(desk.users["alice"], "Telegram") == {}
+
+
+def test_with_the_screen_off_slash_chat_is_no_command_of_the_add_in(r, desk, hidden):
+    msg = r.messages.parse(channel("/chat"))
+    assert hidden.on_message(desk.users["alice"], msg, time.time()) is False
+
+
+def test_with_the_screen_off_a_message_from_the_page_reaches_no_one(r, desk, hidden, ext):
+    alice = desk.users["alice"]
+    desk.relay_inbound(message("hello"))
+    desk.relay_inbound(message("hi there", client_id=OTHER_CID, target="ext:m1"))
+
+    assert alice.queue == [] and dm_copies(r) == [] and ext.messages == []
+
+
+def test_with_the_screen_off_a_tabs_request_still_reaches_its_add_in(r, desk, hidden, ext):
+    desk.relay_inbound(message("review", kind="tab_action", action="ext:review", values={"repo": "a/b"}))
+
+    assert ext.tab_actions == [("alice", "review", {"repo": "a/b"})]
+    assert desk.users["alice"].queue == []
+
+
+def test_with_the_screen_off_the_feed_carries_the_tabs_and_none_of_the_conversation(r, desk, hidden):
+    alice = desk.users["alice"]
+    path = session_transcript(r, alice)
+    append(path, {"type": "user", "message": {"role": "user", "content": "a secret plan"}, "timestamp": "2026-11-14T09:00:00Z"})
+    outbox_record(hidden, "alice", "an answer", 77)
+    open_page(desk, hidden)
+
+    append(path, {"type": "user", "message": {"role": "user", "content": "a later plan"}, "timestamp": "2026-11-14T09:01:00Z"})
+    outbox_record(hidden, "alice", "a later answer", 78)
+    hidden.on_tick(desk, time.time())  # the page still reads: nothing it follows comes either
+
+    (settings,) = shown(hidden, "settings")
+    assert settings["screen"] is False and settings["tabs"][0]["id"] == "ext:runs"
+    assert {e["kind"] for e in feed_events(hidden)} == {"settings"}
+    carried = json.dumps(feed_events(hidden))
+    for words in ("secret", "an answer", "later", "an earlier answer"):  # the last is the stand-in add-in's backfill
+        assert words not in carried
+
+
+def test_with_the_screen_off_an_add_in_may_put_its_tabs_state_but_no_model_message(r, desk, hidden):
+    alice = desk.users["alice"]
+    open_page(desk, hidden)
+
+    assert hidden.feed_add(alice, {"kind": "addon_state", "addon": "ext", "state": {"printing": True}}) is True
+    assert hidden.feed_add(alice, {"kind": "model_message", "key": "m", "ts": "2026-11-14T09:00:00Z", "target": "ext:m1",
+                                   "markdown": "an answer", "done": True}) is False
+
+
+def test_with_the_screen_off_older_history_answers_nothing(r, desk, hidden, monkeypatch):
+    from multiclaude.router import relay_entrance
+    answered = []
+    monkeypatch.setattr(relay_entrance, "answer", lambda path, body: answered.append((path, body)))
+    session_transcript(r, desk.users["alice"])
+
+    desk.relay_inbound({"type": "chat_history", "payload": {"id": "0123abcd", "user": ALICE_CHAT,
+                                                           "cursor": {"file": "session", "end": 10_000}}})
+
+    assert answered == [("/chat/history/0123abcd", {"events": [], "cursor": None})]
+
+
+def test_turning_the_screen_on_while_a_page_reads_builds_its_feed_afresh(r, desk, hidden):
+    alice = desk.users["alice"]
+    path = session_transcript(r, alice)
+    append(path, {"type": "user", "message": {"role": "user", "content": "a plan"}, "timestamp": "2026-11-14T09:00:00Z"})
+    open_page(desk, hidden)
+    hidden.puts.clear()
+
+    write_json(r.paths.CONFIG, {**read_json(r.paths.CONFIG), "chat": {"screen": True}})
+    hidden.on_tick(desk, time.time())
+    open_page(desk, hidden, backfill=False)  # the page's next read
+
+    assert any(body["replace"] for _, body in hidden.puts)
+    assert "history" in {e["kind"] for e in feed_events(hidden)}
+
+
+def test_with_the_screen_on_the_settings_say_so(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    assert shown(chat, "settings")[0]["screen"] is True
+
+
+def test_a_tabs_title_may_come_in_each_language_of_the_page(r, desk, hidden, ext):
+    ext.more_tabs = [{"id": "print", "title": {"en": "Print", "ru": "Печать", "uk": "Друк", "de": "Druck", "x": 5}}]
+    open_page(desk, hidden)
+    tabs = shown(hidden, "settings")[0]["tabs"]
+    assert tabs[1]["title"] == {"en": "Print", "ru": "Печать", "uk": "Друк"}

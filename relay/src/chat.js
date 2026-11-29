@@ -38,7 +38,7 @@ export const FILE_KEPT_FOR = 24 * 60 * 60 * 1000;  // ms a file stays readable (
 const FILE_TYPES = new Set(["image/jpeg", "image/png", "application/octet-stream"]);
 const FILE_ADDON_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const FILE_KEY_RE = /^[A-Za-z0-9_-]{32}$/;
-const READER_RE = /^\d{1,20}$/;  // "<add-in>:<its own id>": a model another add-in brings
+const READER_RE = /^\d{1,20}$/;  // the Telegram id of the one person a file is for
 
 export const routes = [
   { method: "POST", path: "/app/chat/send", handle: send },
