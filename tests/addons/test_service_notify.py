@@ -883,13 +883,22 @@ def test_teardown_takes_the_buttons_off_every_live_message(tmp_path, bot_api):
     assert read_json(root / "state" / "service-notify" / "live.json") == {}
 
 
-def test_teardown_with_telegram_out_of_reach_still_ends_well(tmp_path):
+def test_teardown_that_cant_take_buttons_off_fails_so_the_add_in_stays_on(tmp_path):
+    """With buttons still showing, the add-in stays on (assistant addon disable leaves it on when its
+    teardown fails) and its sweep keeps the kept file fresh and tries again: turned off, nothing
+    would, and a tap there once the month-old clean-up took the file would reach an assistant."""
     root = tmp_path / "assistant"
     write_json(root / "state" / "service-notify" / "live.json", {f"{ALICE_CHAT}:901": 9e9})
+    write_json(root / "state" / "asks" / ALICE_CHAT / "901.json",
+               {"question": "Print?", "options": ["Print"], "kind": "service", "service": "printer",
+                "buttons": [[{"id": "p", "text": "Print"}]], "once": True, "expires": 9e9, "media": []})
     env = {**os.environ, "ASSISTANT_ROOT": str(root), "TELEGRAM_STATE_DIR": str(tmp_path),
-           "TG_API_BASE": "http://127.0.0.1:9"}
+           "TG_API_BASE": "http://127.0.0.1:9", "TG_CONNECT_WITHIN": "1"}
 
-    assert run_script("teardown", env=env)[0] == 0
+    status, _, err = run_script("teardown", env=env)
+
+    assert status != 0 and "1 message" in err
+    assert read_json(root / "state" / "service-notify" / "live.json") == {f"{ALICE_CHAT}:901": 9e9}
 
 
 # --- the Python client -------------------------------------------------------------------------
@@ -1326,3 +1335,33 @@ def test_an_edit_naming_someone_whose_chat_has_no_such_message_is_404(r, svc):
     svc.messages.send("printer", {"text": "To Alice"}, 0)
 
     assert refused(svc.messages.edit, "printer", "901", {"text": "x", "to": "bob"}, 1).status == 404
+
+
+def test_a_sweep_goes_on_past_a_message_it_cant_handle(r, desk, svc, taps, monkeypatch):
+    svc.messages.send("printer", {"text": "First?", "buttons": PRINT, "expires_in": 600}, 0)   # 901
+    svc.messages.send("printer", {"text": "Second?", "buttons": PRINT, "expires_in": 600}, 0)  # 903
+    real_mark = taps.mark
+
+    def mark(chat, msg_id, kept, answer):
+        if msg_id == 901:
+            raise OSError("disk full")
+        real_mark(chat, msg_id, kept, answer)
+    monkeypatch.setattr(taps, "mark", mark)
+
+    taps.sweep(601)
+
+    assert (ALICE_CHAT, 903) not in svc.store.live_all()  # the second came off all the same
+    assert kept(r, 903)["answer"] == "expired"
+
+
+def test_a_send_whose_buttons_couldnt_be_kept_is_still_the_one_for_its_dedupe_key(r, svc, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(svc.messages.questions, "save", broken)
+
+    error = refused(svc.messages.send, "printer", {"text": "Print?", "buttons": PRINT, "dedupe": "job42"}, 0)
+    again = svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "dedupe": "job42"}, 5)
+
+    assert (error.code, error.message_id) == ("not_kept", 901)
+    assert again == {"message_id": 901, "duplicate": True}
+    assert [m for m, _ in r.api_calls] == ["sendRichMessage"]

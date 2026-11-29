@@ -165,14 +165,20 @@ def sweep(now):
                     expire(chat, msg_id, kept)
                 else:  # pressed (or expired) already, but its buttons' edit didn't go through
                     messages.take_keyboard_off(chat, msg_id)
-        except messages.Refused as e:
+        except Exception as e:  # Telegram's refusal, or a file that can't be written: the next message still goes
             wait = min(RETRY_MOST, RETRY_FIRST * 2 ** tries)
             _retries[(chat, msg_id)] = (tries + 1, now + wait, expires)
-            log(f"service-notify: message {msg_id}'s buttons stay; tried again in {wait} s: {e}")
+            why = e if isinstance(e, messages.Refused) else repr(e)
+            log(f"service-notify: message {msg_id}'s buttons stay; tried again in {wait} s: {why}")
         else:
             _retries.pop((chat, msg_id), None)
     for service in services():
-        for press in store.Service(service).drop_stale(now):
+        try:
+            stale = store.Service(service).drop_stale(now)
+        except Exception as e:
+            log(f"service {service}: can't look at its waiting presses: {e!r}")
+            continue
+        for press in stale:
             chat, msg_id = press.get("chat"), press.get("message_id")
             log(f"service {service}: a press on message {msg_id} wasn't taken in time; dropped")
             with messages.MESSAGE_LOCKS[(chat, msg_id)]:
