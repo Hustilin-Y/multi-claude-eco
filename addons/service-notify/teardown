@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run by `assistant addon disable service-notify`: takes the buttons off every service message
 whose buttons still work, so none is left whose tap nothing would take. The tokens and the
-state stay, for when it's turned on again. It ends well even when Telegram can't be reached
-(the core then takes the buttons off at the next tap, which never reaches an assistant)."""
+state stay, for when it's turned on again. When some buttons can't be taken off (Telegram out of
+reach), it fails, so the add-in stays on and its sweep keeps trying: turned off, nothing would keep
+their kept files from the month-old clean-up, after which a tap there would reach an assistant."""
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ def main():
     """Runs beside the router, which still serves presses until it restarts: a message's waiting
     presses are dropped before it says nothing was done, and one already pressed keeps its text
     (the service may have said what it did) and only loses its buttons."""
+    left = 0
     for chat, msg_id in store.live_all():
         try:
             kept = messages.read_kept(chat, msg_id)
@@ -27,9 +29,14 @@ def main():
                 messages.take_keyboard_off(chat, msg_id)
             else:
                 messages.take_buttons_off(chat, msg_id, taps.EXPIRED)
-        except Exception as e:
+        except Exception as e:  # it stays live, for the sweep of the add-in that stays on
             log(f"service-notify teardown: message {msg_id}: {e!r}")
-            store.live_remove(chat, msg_id)
+            left += 1
+    if left:
+        print(f"service-notify: {left} message{'' if left == 1 else 's'} still show buttons that couldn't be taken off, "
+              "so the add-in stays on and its sweep keeps trying; turn it off again once Telegram can be reached",
+              file=sys.stderr)
+        return 1
     return 0
 
 
