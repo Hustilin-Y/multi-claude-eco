@@ -319,3 +319,45 @@ export function fileGetter({ addon, initData, fetchFn = fetch, toUrl, revoke, ke
   };
   return get;
 }
+
+/* A tab module's api.back: keyed by the tab's id ("<addon>:<tab>"), the key the shell switches tabs by. */
+export function tabBack(router, tabId) {
+  return (handler) => router.set(tabId, typeof handler === "function" ? handler : null);
+}
+
+/* Who the Telegram Back button belongs to: the shell's own sheet while it is open, else the current
+ * add-in tab that asked for it (api.back), else nobody (hidden). */
+export function backRouter({ show, hide }) {
+  const handlers = new Map();
+  let current = null;
+  let sheetOpen = false;
+  let visible = null;
+  const sync = () => {
+    const want = sheetOpen || handlers.has(current);
+    if (want === visible) return;
+    visible = want;
+    (want ? show : hide)();
+  };
+  return {
+    set(tab, handler) {
+      if (handler) handlers.set(tab, handler);
+      else handlers.delete(tab);
+      sync();
+    },
+    tab(tab) {
+      current = tab;
+      sync();
+    },
+    sheet(open) {
+      sheetOpen = Boolean(open);
+      sync();
+    },
+    press() {
+      if (sheetOpen) return false;
+      const handler = handlers.get(current);
+      if (!handler) return false;
+      handler();
+      return true;
+    },
+  };
+}

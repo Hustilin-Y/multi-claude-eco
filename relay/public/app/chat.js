@@ -12,7 +12,7 @@
  * models (a message to one goes to that add-in, never to the assistant: the composer's target) and
  * actions (a form that fills the composer), all listed in the settings event (chat add-in, X1–X6).
  */
-import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, busy, composerCheck, enterSends,
+import { ASSIST_WITHIN, STOP_WITHIN, STRINGS, addOlder, apply, assistCheck, assistShown, backRouter, busy, tabBack, composerCheck, enterSends,
   fileGetter, fileSize, fillTemplate, localMessage,
   modelGroups, newConversation, setState, sourceLabel, statusText, switchOutcome, targetBusy, targetStatusText }
   from "./chatfeed.js";
@@ -45,6 +45,8 @@ let target = stored(TARGET_KEY);       // "<add-in>:<id>" while messages go to a
 let currentTab = "panel";
 const addonTabs = new Map();           // tab id -> {tab, button, root, mounted, listeners, shown}
 let sheetClose = null;
+/* The Telegram Back button: the shell's sheet first, else the current add-in tab's handler (api.back). */
+const back = backRouter({ show: () => tg.BackButton?.show(), hide: () => tg.BackButton?.hide() });
 const timings = [];
 const shownHtml = new WeakMap();       // item -> [markdown, its HTML], so a message is rendered once
 
@@ -76,6 +78,7 @@ function enableChat(select) {
 /* Chat, Panel, or an add-in's tab. Every tab but the Panel fills the screen and reads the feed. */
 function showTab(tab) {
   currentTab = tab;
+  back.tab(tab);
   $("chat").hidden = tab !== "chat";
   $("panel").hidden = tab !== "panel";
   for (const [id, entry] of addonTabs) entry.root.hidden = id !== tab;
@@ -134,6 +137,8 @@ async function mountTab(entry) {
     },
     toast,
     el,
+    /* The Telegram Back button for this tab: handler shows it while the tab is current, null hides it. */
+    back: tabBack(back, entry.tab.id),
     markdown: renderMarkdown,
     /* A file its add-in put for this person (chat.put_file): a blob URL, or a rejection "expired". */
     file: fileGetter({ addon, initData: () => tg.initData, toUrl: (blob) => URL.createObjectURL(blob),
@@ -167,7 +172,7 @@ function setUp() {
   if (tg.isVersionAtLeast?.("8.0") && ["ios", "android"].includes(tg.platform)) tg.requestFullscreen?.();
   tg.disableVerticalSwipes?.();
   tg.onEvent?.("themeChanged", themed);
-  tg.onEvent?.("backButtonClicked", () => sheetClose?.());
+  tg.onEvent?.("backButtonClicked", () => { if (!back.press()) sheetClose?.(); });
   themed();
   $("chat-text").placeholder = STRINGS.placeholder;
   $("chat-text").addEventListener("input", composerChanged);
@@ -833,13 +838,13 @@ function openSheet(title, children) {
   sheet.hidden = false;
   sheet.onclick = (event) => event.target === sheet && closeSheet();
   sheetClose = closeSheet;
-  tg.BackButton?.show();
+  back.sheet(true);
 }
 
 function closeSheet() {
   $("chat-sheet").hidden = true;
   sheetClose = null;
-  tg.BackButton?.hide();
+  back.sheet(false);
 }
 
 function showTimings() {
