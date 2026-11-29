@@ -223,3 +223,77 @@ test("a tab's file stays while the tab shows it: a hit counts as use, and releas
   assert.deepEqual(revoked, ["blob:2", "blob:1"]);
   assert.equal(await get("a"), "blob:4");
 });
+
+
+// -- The Telegram Back button for add-in tabs ---------------------------------------------------
+
+import { backRouter } from "../public/app/chatfeed.js";
+
+function backHarness() {
+  const shown = [];
+  const router = backRouter({ show: () => shown.push("show"), hide: () => shown.push("hide") });
+  return { router, shown, last: () => shown.at(-1) };
+}
+
+test("a tab's back handler shows the button while that tab is current", () => {
+  const { router, last } = backHarness();
+  router.tab("print");
+  let pressed = 0;
+  router.set("print", () => pressed++);
+  assert.equal(last(), "show");
+  assert.equal(router.press(), true);
+  assert.equal(pressed, 1);
+  router.set("print", null);
+  assert.equal(last(), "hide");
+  assert.equal(router.press(), false);
+});
+
+test("the shell's own sheet owns the button while it is open", () => {
+  const { router, last } = backHarness();
+  router.tab("print");
+  let pressed = 0;
+  router.set("print", () => pressed++);
+  router.sheet(true);
+  assert.equal(last(), "show");
+  assert.equal(router.press(), false);  // the shell closes its sheet
+  assert.equal(pressed, 0);
+  router.sheet(false);
+  assert.equal(last(), "show");  // the tab's handler is back
+  assert.equal(router.press(), true);
+  assert.equal(pressed, 1);
+});
+
+test("another tab hides the button and never runs a hidden tab's handler", () => {
+  const { router, last } = backHarness();
+  router.tab("print");
+  let pressed = 0;
+  router.set("print", () => pressed++);
+  router.tab("chat");
+  assert.equal(last(), "hide");
+  assert.equal(router.press(), false);
+  router.set("print", () => pressed++);  // set while hidden: kept, not shown
+  assert.equal(last(), "hide");
+  router.tab("print");
+  assert.equal(last(), "show");
+  router.press();
+  assert.equal(pressed, 1);
+});
+
+test("without any handler or sheet the button stays hidden", () => {
+  const { router, shown } = backHarness();
+  router.tab("chat");
+  router.sheet(false);
+  assert.ok(!shown.includes("show"));
+});
+
+
+test("a tab's api.back is keyed by the tab's id, which differs from its add-in's name", async () => {
+  const { backRouter: router, tabBack } = await import("../public/app/chatfeed.js");
+  const shown = [];
+  const back = router({ show: () => shown.push("show"), hide: () => shown.push("hide") });
+  back.tab("printer:print");  // the shell's tab ids are "<addon>:<tab>"
+  tabBack(back, "printer:print")(() => {});
+  assert.equal(shown.at(-1), "show");
+  const source = readFileSync(join(APP, "chat.js"), "utf8");
+  assert.match(source, /back: tabBack\(back, entry\.tab\.id\)/);  // the shell wires it by the tab's id
+});
