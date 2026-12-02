@@ -166,7 +166,7 @@ async function mountTab(entry) {
     /* The page's language ("en", "ru" or "uk"), and fn(code) whenever it changes: what stops it. */
     lang,
     onLang: (listener) => onLang(guarded(listener, addon)),
-    /* Send the add-in a request (chat_tab_action): {text} or {error}. Every check a message gets. */
+    /* Send the add-in a request (chat_tab_action): {text, data} or {error}. Every check a message gets. */
     async request(id, values = {}) {
       const clientId = crypto.randomUUID();
       try {
@@ -804,7 +804,10 @@ function assisted(clientId) {
     const started = Date.now();
     const look = () => {
       const result = conversation.assists[clientId];
-      if (result) resolve(result);
+      if (result) {
+        delete conversation.assists[clientId];  // a big answer isn't kept in the page's memory
+        resolve(result);
+      }
       else if (Date.now() - started > ASSIST_WITHIN) resolve({ error: STRINGS.noAnswer });
       else setTimeout(look, 250);
     };

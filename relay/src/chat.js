@@ -23,6 +23,7 @@ export const HISTORY_WAIT_FOR = 10 * 1000;       // ms a request for older histo
 export const EVENTS_KEPT = 200;                  // per person
 export const EVENTS_KEPT_FOR = 24 * 60 * 60 * 1000;
 export const EVENT_MAX = 16 * 1024;              // bytes of one event's JSON
+export const REPLY_MAX = 256 * 1024;             // bytes of a tab request's answer event that carries data (never cut)
 export const ADDON_STATE_MAX = 64 * 1024;        // and of an add-in's state for its tab, kept one per add-in
 export const BODY_MAX = 64 * 1024;               // bytes of a message the page posts
 export const TEXT_MAX = 16000;                   // characters of a message
@@ -284,13 +285,14 @@ export class ChatStore {
       { headers: { "content-type": "application/json" } });
   }
 
-  /* The events after seq after (the last BACKFILL for 0), with each add-in's latest state among them. */
+  /* The events after seq after (the last BACKFILL for 0), with each add-in's latest state among them.
+   * A first read (0) gets no assist_result's data: an answer is for the page that asked. */
   events(user, after) {
     const rows = after
       ? this.sql.exec("SELECT seq, body FROM chat_events WHERE user = ? AND seq > ? ORDER BY seq", user, after).toArray()
       : this.sql.exec("SELECT seq, body FROM chat_events WHERE user = ? ORDER BY seq DESC LIMIT ?", user, BACKFILL).toArray().reverse();
     const slots = this.sql.exec("SELECT seq, body FROM chat_slots WHERE user = ? AND seq > ?", user, after).toArray();
-    return [...rows, ...slots].sort((a, b) => a.seq - b.seq).map((row) => row.body);
+    return [...rows, ...slots].sort((a, b) => a.seq - b.seq).map((row) => (after ? row.body : withoutData(row.body)));
   }
 
   /* The router follows a person's feed only while their page reads it: a "chat_open" envelope on
@@ -351,11 +353,20 @@ export class ChatStore {
   }
 }
 
-/* An event's JSON, cut to EVENT_MAX (an add-in's state: ADDON_STATE_MAX): a long message's text is
- * shortened with a note; anything else that big is left out (null), with a warning in the Worker's
- * log naming it, not what it holds. */
+function withoutData(body) {
+  if (!body.includes('"assist_result"')) return body;
+  const event = JSON.parse(body);
+  if (event.kind !== "assist_result" || !("data" in event)) return body;
+  delete event.data;
+  return JSON.stringify(event);
+}
+
+/* An event's JSON, cut to EVENT_MAX (an add-in's state: ADDON_STATE_MAX, an answer carrying data:
+ * REPLY_MAX, never cut): a long message's text is shortened with a note; anything else that big is
+ * left out (null), with a warning in the Worker's log naming it, not what it holds. */
 export function fitted(event) {
-  const max = event.kind === "addon_state" ? ADDON_STATE_MAX : EVENT_MAX;
+  const max = event.kind === "addon_state" ? ADDON_STATE_MAX
+    : event.kind === "assist_result" && event.data !== undefined ? REPLY_MAX : EVENT_MAX;
   const body = cut(event, max);
   if (body === null) console.warn(`chat: a ${event.kind} event (seq ${event.seq}) over ${max} bytes was left out`);
   return body;
@@ -364,7 +375,7 @@ export function fitted(event) {
 function cut(event, max) {
   let body = JSON.stringify(event);
   if (bytes(body) <= max) return body;
-  if (event.kind === "addon_state") return null;
+  if (event.kind === "addon_state" || max === REPLY_MAX) return null;
   const field = ["markdown", "text"].find((name) => typeof event[name] === "string");
   if (!field) return null;
   let text = event[field];

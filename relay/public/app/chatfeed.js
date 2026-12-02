@@ -120,7 +120,7 @@ function take(conversation, event) {
       else conversation.status = event;
       return;
     case "assist_result":
-      conversation.assists[event.client_id] = { text: event.text, error: event.error };  // the form waiting for it reads it
+      conversation.assists[event.client_id] = { text: event.text, error: event.error, ...(event.data !== undefined && { data: event.data }) };  // the form waiting for it reads it
       return;
     case "addon_state":
       conversation.addonStates[event.addon] = event.state;  // the newest only, for the add-in's tab

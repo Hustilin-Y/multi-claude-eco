@@ -174,6 +174,9 @@ test("Improve shows only where the form's add-in can help, and only for text it 
   const conversation = newConversation();
   apply(conversation, [{ seq: 1, kind: "assist_result", client_id: "c1", error: "timed out" }], true);
   assert.deepEqual(conversation.assists.c1, { text: undefined, error: "timed out" });
+  apply(conversation, [{ seq: 2, kind: "assist_result", client_id: "c2", text: "ok", data: { rows: [1] } }], true);
+  assert.deepEqual(conversation.assists.c2.data, { rows: [1] });
+  assert.equal(conversation.assists.c2.text, "ok");
 });
 
 test("a tab's files: fetched once with the page's signature, kept as blob URLs, the oldest let go past the limit", async () => {
