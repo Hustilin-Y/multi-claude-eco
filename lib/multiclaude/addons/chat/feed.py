@@ -28,6 +28,7 @@ BACKFILL = 50                # events a page gets when it opens, and per history
 WINDOW_KEPT = 4 * BACKFILL   # the newest events of a window kept while it's read, so memory stays small
 PENDING_MAX = 200            # events waiting for the relay; older ones go first (a gap the page fills)
 PUT_EVERY = 1.0              # seconds between PUTs while events come
+PUT_BATCH_MAX = 4 * 1024 * 1024  # bytes of events in one PUT (the relay refuses over 8 MB); the rest wait for the next
 PUT_RETRY = 5.0              # after a PUT that failed
 LOOK_EVERY = 2.0             # seconds between looks at the status line (settings, the current transcript)
 EXTRAS_EVERY = 30.0          # and at what other add-ins bring to the chat (tabs, models, actions)
@@ -109,6 +110,7 @@ class Feed:
                     else ([], None, 0)
                 self.transcript, self.transcript_at, self.steps = path, read_to, events.StepBook()
                 self.outbox_at = files.size_of(files.outbox(self.name))
+                answers = [e for e in self.pending if e["kind"] == "assist_result"]  # not yet put: they go on
                 self.pending, self.status, self.settings = [], None, None
                 now = time.time()
                 theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
@@ -117,6 +119,8 @@ class Feed:
                 self.screen = screen  # what it was built for: a change builds it afresh (tick)
                 if screen:
                     self.add({"kind": "history", "cursor": cursor}, now)
+                for event in answers:  # the relay strips their data unless the page waits for it
+                    self.add({k: v for k, v in event.items() if k not in ("seq", "at")}, now)
                 self.look(now, force=True)
                 self.replace, self.ready, self.next_put = True, True, 0.0
         finally:
@@ -256,10 +260,20 @@ class Feed:
         with self.lock:
             if not self.pending or self.putting or now < self.next_put:
                 return
+            batch, replace = self.batch(), self.replace
             self.putting = True
-            batch, replace = list(self.pending), self.replace
             self.keep_seq()
         later(self.put, batch, replace)
+
+    def batch(self):
+        """The oldest waiting events that together stay under PUT_BATCH_MAX, at least one."""
+        taken, total = [], 0
+        for event in self.pending:
+            total += events.size(event) + 1
+            if taken and total > PUT_BATCH_MAX:
+                break
+            taken.append(event)
+        return taken
 
     def put(self, batch, replace):
         ok = False
