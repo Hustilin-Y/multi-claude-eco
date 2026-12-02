@@ -172,6 +172,7 @@ test("Improve shows only where the form's add-in can help, and only for text it 
   assert.equal(assistCheck("x".repeat(8001)).ok, false);
   assert.equal(assistCheck("look at it").ok, true);
   const conversation = newConversation();
+  for (const id of ["c1", "c2"]) conversation.awaited.add(id);
   apply(conversation, [{ seq: 1, kind: "assist_result", client_id: "c1", error: "timed out" }], true);
   assert.deepEqual(conversation.assists.c1, { text: undefined, error: "timed out" });
   apply(conversation, [{ seq: 2, kind: "assist_result", client_id: "c2", text: "ok", data: { rows: [1] } }], true);
@@ -181,6 +182,9 @@ test("Improve shows only where the form's add-in can help, and only for text it 
   assert.deepEqual(conversation.assists.c2.data, { rows: [1] });
   apply(conversation, [{ seq: 4, kind: "assist_result", client_id: "c2", text: "ok", data: { rows: [2] } }], false);
   assert.deepEqual(conversation.assists.c2.data, { rows: [2] });
+  apply(conversation, [{ seq: 5, kind: "assist_result", client_id: "other", text: "ok", data: { rows: [3] } }], false);
+  assert.equal(conversation.assists.other, undefined);  // not awaited: another device's, or too late
+  assert.deepEqual(Object.keys(conversation.assists).sort(), ["c1", "c2"]);
 });
 
 test("a tab's files: fetched once with the page's signature, kept as blob URLs, the oldest let go past the limit", async () => {

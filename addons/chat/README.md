@@ -50,7 +50,7 @@ An add-in can hand a person's page a file (a camera picture, a chart): `chat.put
 
 ## Memory
 
-The machine has little to spare, so nothing reads a whole file: a backfill or a history request reads at most 3 MB of transcript and 1 MB of outbox from where it should end, skipping any line over 256 KB (a pasted picture) unread, and keeps only the newest 200 events of a window while it reads. At most 200 events wait for the relay per person; when it's unreachable the oldest go, and the page, seeing the gap in their numbers, reads the feed afresh.
+The machine has little to spare, so nothing reads a whole file: a backfill or a history request reads at most 3 MB of transcript and 1 MB of outbox from where it should end, skipping any line over 256 KB (a pasted picture) unread, and keeps only the newest 200 events of a window while it reads. At most 200 events wait for the relay per person; those may include answers that carry data (up to 200 × 256 KB, `PENDING_MAX` × `REPLY_MAX`); when it's unreachable the oldest go, and the page, seeing the gap in their numbers, reads the feed afresh.
 
 ## Files
 

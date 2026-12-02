@@ -18,7 +18,8 @@ asks the add-ins that are on, by these names, and knows each add-in only by the 
   add-in (api.request), with every check a message gets; run in the background, up to TAB_ACTIONS_MAX at
   once per person (more are told "too many requests"), its answer back as an "assist_result" event, as
   chat_assist's. "data" is any JSON value the tab gets as it is (text then defaults to "ok"); the whole
-  event may be REPLY_MAX bytes, over that the answer becomes "answer too large".
+  event may be REPLY_MAX bytes, over that the answer becomes "answer too large" (data that isn't JSON,
+  "answer not JSON").
 - chat_models(user) -> [{"id", "label", "hint", "group", "badge"}]: more models in the model sheet. Picking
   one makes "<name>:<id>" the composer's target.
 - chat_actions(user) -> [{"id", "label", "icon", "template", "form": [{"name", "label", "type": "select",

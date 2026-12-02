@@ -110,6 +110,7 @@ class Feed:
                     else ([], None, 0)
                 self.transcript, self.transcript_at, self.steps = path, read_to, events.StepBook()
                 self.outbox_at = files.size_of(files.outbox(self.name))
+                answers = [e for e in self.pending if e["kind"] == "assist_result"]  # not yet put: they go on
                 self.pending, self.status, self.settings = [], None, None
                 now = time.time()
                 theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
@@ -118,6 +119,8 @@ class Feed:
                 self.screen = screen  # what it was built for: a change builds it afresh (tick)
                 if screen:
                     self.add({"kind": "history", "cursor": cursor}, now)
+                for event in answers:  # the relay strips their data unless the page waits for it
+                    self.add({k: v for k, v in event.items() if k not in ("seq", "at")}, now)
                 self.look(now, force=True)
                 self.replace, self.ready, self.next_put = True, True, 0.0
         finally:
@@ -257,8 +260,8 @@ class Feed:
         with self.lock:
             if not self.pending or self.putting or now < self.next_put:
                 return
-            self.putting = True
             batch, replace = self.batch(), self.replace
+            self.putting = True
             self.keep_seq()
         later(self.put, batch, replace)
 

@@ -922,6 +922,19 @@ def test_a_tab_answer_may_carry_json_data_and_text_defaults_to_ok(r, desk, chat,
     assert "data" not in third and third["text"] == "plain"
 
 
+def test_an_answer_waiting_for_the_relay_survives_a_backfill_that_starts_before_it_is_put(r, desk, chat, ext):
+    alice = desk.users["alice"]
+    session_transcript(r, alice)
+    open_page(desk, chat)
+    feed = chat.feed_of(alice)
+    feed.add({"kind": "assist_result", "client_id": CID, "action": "ext:review", "text": "done", "data": {"a": 1}})
+    desk.relay_inbound({"type": "chat_open", "payload": {"user": ALICE_CHAT, "backfill": True}})  # before any put
+    chat.on_tick(desk, time.time())
+
+    [answer] = shown(chat, "assist_result")
+    assert (answer["client_id"], answer["data"]) == (CID, {"a": 1})
+
+
 def test_data_is_kept_when_it_is_falsy_and_dropped_from_an_error(r, desk, chat, ext):
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)

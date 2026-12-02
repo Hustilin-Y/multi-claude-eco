@@ -23,7 +23,7 @@ export const HISTORY_WAIT_FOR = 10 * 1000;       // ms a request for older histo
 export const EVENTS_KEPT = 200;                  // per person
 export const EVENTS_KEPT_FOR = 24 * 60 * 60 * 1000;
 export const EVENT_MAX = 16 * 1024;              // bytes of one event's JSON
-export const REPLY_MAX = 256 * 1024;             // bytes of a tab request's answer event that carries data (never cut)
+export const REPLY_MAX = 256 * 1024;             // bytes of an assist_result that carries data (never cut)
 export const ADDON_STATE_MAX = 64 * 1024;        // and of an add-in's state for its tab, kept one per add-in
 export const BODY_MAX = 64 * 1024;               // bytes of a message the page posts
 export const TEXT_MAX = 16000;                   // characters of a message
@@ -386,7 +386,7 @@ function cut(event, max) {
     return bytes(JSON.stringify(sent)) <= max ? body : null;
   }
   if (bytes(body) <= max) return body;
-  if (event.kind === "addon_state" || max === REPLY_MAX) return null;
+  if (event.kind === "addon_state") return null;
   const field = ["markdown", "text"].find((name) => typeof event[name] === "string");
   if (!field) return null;
   let text = event[field];
