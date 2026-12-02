@@ -4,6 +4,7 @@ What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main`
 
 ## 2026-12-02
 
+- **A chat request reaches only the add-in it names** (`up/chat-addin`, Hustilin-Y/multi-claude-eco#5). A tab request, a form assist, a message to a model or a Stop used to run the hook of every add-in offering it, so two add-ins with the same action or model id both acted. Router restart only.
 - **Data answers for tab requests** (`up/chat-addin`, Hustilin-Y/multi-claude-eco#4). An add-in's `chat_tab_action` may return `{"text", "data"}` and the tab's `api.request` resolves to `{text, data}`, up to 256 KB per answer ("answer too large" over it, "answer not JSON" for data that isn't JSON). Tab requests run up to 4 at once per person ("too many requests" past that), form assists stay one at a time. A page opening later gets no old data. Deployed with `assistant relay deploy` before the router restart.
 
 ## 2026-11-29
