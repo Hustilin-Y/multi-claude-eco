@@ -14,9 +14,11 @@ asks the add-ins that are on, by these names, and knows each add-in only by the 
 - chat_tabs(user) -> [{"id", "title", "module"}]: tabs after Chat and Panel; the page loads the add-in's
   addons/<name>/<module> (tab.js unless named; from its relay-public/ folder, which `assistant relay
   deploy` uploads), an ES module exporting mount(root, api). Public: no secrets or addresses in it.
-- chat_tab_action(user, action, values) -> {"text"} or {"error"}: a request a tab module sends its add-in
-  (api.request), with every check a message gets; run in the background, one at a time per person, its
-  answer back as an "assist_result" event, as chat_assist's.
+- chat_tab_action(user, action, values) -> {"text", "data"?} or {"error"}: a request a tab module sends its
+  add-in (api.request), with every check a message gets; run in the background, up to TAB_ACTIONS_MAX at
+  once per person (more are told "too many requests"), its answer back as an "assist_result" event, as
+  chat_assist's. "data" is any JSON value the tab gets as it is (text then defaults to "ok"); the whole
+  event may be REPLY_MAX bytes, over that the answer becomes "answer too large".
 - chat_models(user) -> [{"id", "label", "hint", "group", "badge"}]: more models in the model sheet. Picking
   one makes "<name>:<id>" the composer's target.
 - chat_actions(user) -> [{"id", "label", "icon", "template", "form": [{"name", "label", "type": "select",
@@ -61,7 +63,11 @@ LANGUAGES = ("en", "ru", "uk")             # the Mini App's (relay/public/app/i1
 FIELD_RE = re.compile(r"\w{1,40}")
 MODULE_RE = re.compile(r"[\w-]{1,40}\.js")
 REQUEST_HOOKS = {"assist": "chat_assist", "tab_action": "chat_tab_action"}  # message kinds that go to an add-in
+REPLY_MAX = 256 * 1024                     # bytes of an assist_result event's JSON, data and all (the relay's, too)
+TAB_ACTIONS_MAX = 4                        # tab requests of one person running at once
 _assisting = set()                         # people with a field being improved
+_tab_actions = {}                          # name -> tab requests running (under _tab_lock)
+_tab_lock = threading.Lock()
 MEMBERS_EVERY = 10 * 60                    # the members list is put again this often, in case the relay lost it
 MEMBERS_RETRY = 30
 CHAT_COMMAND_RE = re.compile(r"/chat(@\w+)?")
@@ -313,19 +319,46 @@ def to_assist(user, payload, client_id, now):
     def answer(result):
         result = result if isinstance(result, dict) else {}
         text = result.get("text")
-        event = ({"text": text} if isinstance(text, str) and text.strip()
-                 else {"error": str(result.get("error") or "nothing came back")})
-        feed.add({"kind": "assist_result", "client_id": client_id, "action": payload["action"],
-                  "field": payload.get("field"), **event})
+        event = {"error": str(result.get("error") or "nothing came back")}
+        has_text = isinstance(text, str) and text.strip()
+        if has_text or "data" in result and not result.get("error"):
+            event = {"text": text if has_text else "ok"}
+            if "data" in result:
+                event["data"] = result["data"]
+        whole = {"kind": "assist_result", "client_id": client_id, "action": payload["action"],
+                 "field": payload.get("field"), **event}
+        if "data" in event:
+            try:
+                too_large = events.size(whole) > REPLY_MAX
+            except (TypeError, ValueError):  # a set, a cycle, a NaN key...
+                log(f"{user.name}: {payload['action']}'s answer isn't JSON")
+                whole = {**whole, "error": "answer not JSON"}
+                del whole["text"], whole["data"]
+            else:
+                if too_large:
+                    log(f"{user.name}: {payload['action']}'s answer is over {REPLY_MAX} bytes; left out")
+                    whole = {**whole, "error": "answer too large"}
+                    del whole["text"], whole["data"]
+        feed.add(whole)
 
-    if user.name in _assisting:
+    tab = payload["kind"] != "assist"
+    if tab:
+        with _tab_lock:
+            taken = _tab_actions.get(user.name, 0) < TAB_ACTIONS_MAX
+            if taken:
+                _tab_actions[user.name] = _tab_actions.get(user.name, 0) + 1
+        if not taken:
+            answer({"error": "too many requests"})
+            return
+    elif user.name in _assisting:
         answer({"error": "one at a time: the last one is still being improved"})
         return
-    _assisting.add(user.name)
+    else:
+        _assisting.add(user.name)
 
     def run():
         try:
-            if payload["kind"] == "assist":
+            if not tab:
                 log(f"{user.name}: improving {payload['field']} of {payload['action']}")
                 given = offer(name, "chat_assist", user, action, payload["field"], payload["values"])
             else:
@@ -333,7 +366,11 @@ def to_assist(user, payload, client_id, now):
                 given = offer(name, "chat_tab_action", user, action, payload["values"])
             answer(given or {"error": "that add-in can't do it now"})
         finally:
-            _assisting.discard(user.name)
+            if tab:
+                with _tab_lock:
+                    _tab_actions[user.name] = _tab_actions.get(user.name, 1) - 1
+            else:
+                _assisting.discard(user.name)
     later(run)
 
 

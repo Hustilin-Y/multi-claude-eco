@@ -28,6 +28,7 @@ BACKFILL = 50                # events a page gets when it opens, and per history
 WINDOW_KEPT = 4 * BACKFILL   # the newest events of a window kept while it's read, so memory stays small
 PENDING_MAX = 200            # events waiting for the relay; older ones go first (a gap the page fills)
 PUT_EVERY = 1.0              # seconds between PUTs while events come
+PUT_BATCH_MAX = 4 * 1024 * 1024  # bytes of events in one PUT (the relay refuses over 8 MB); the rest wait for the next
 PUT_RETRY = 5.0              # after a PUT that failed
 LOOK_EVERY = 2.0             # seconds between looks at the status line (settings, the current transcript)
 EXTRAS_EVERY = 30.0          # and at what other add-ins bring to the chat (tabs, models, actions)
@@ -257,9 +258,19 @@ class Feed:
             if not self.pending or self.putting or now < self.next_put:
                 return
             self.putting = True
-            batch, replace = list(self.pending), self.replace
+            batch, replace = self.batch(), self.replace
             self.keep_seq()
         later(self.put, batch, replace)
+
+    def batch(self):
+        """The oldest waiting events that together stay under PUT_BATCH_MAX, at least one."""
+        taken, total = [], 0
+        for event in self.pending:
+            total += events.size(event) + 1
+            if taken and total > PUT_BATCH_MAX:
+                break
+            taken.append(event)
+        return taken
 
     def put(self, batch, replace):
         ok = False
