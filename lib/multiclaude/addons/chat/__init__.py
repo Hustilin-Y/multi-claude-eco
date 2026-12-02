@@ -329,8 +329,9 @@ def to_assist(user, payload, client_id, now):
                  "field": payload.get("field"), **event}
         if "data" in event:
             try:
-                too_large = events.size(whole) > REPLY_MAX
-            except (TypeError, ValueError):  # a set, a cycle, a NaN key...
+                # allow_nan=False: NaN and Infinity aren't JSON, the relay's JSON.parse would refuse the whole PUT
+                too_large = len(json.dumps(whole, ensure_ascii=False, allow_nan=False).encode()) > REPLY_MAX
+            except (TypeError, ValueError, RecursionError):  # a set, a cycle, NaN or Infinity, nesting too deep
                 log(f"{user.name}: {payload['action']}'s answer isn't JSON")
                 whole = {**whole, "error": "answer not JSON"}
                 del whole["text"], whole["data"]

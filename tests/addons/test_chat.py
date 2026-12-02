@@ -977,6 +977,33 @@ def test_data_that_is_not_json_is_an_error_not_a_crash(r, desk, chat, ext, capsy
     assert chat._tab_actions.get("alice", 0) == 0
 
 
+@pytest.mark.parametrize("data", [float("nan"), {"a": [1, float("inf")]}, {"a": -float("inf")}])
+def test_nan_and_infinity_in_data_are_an_error_since_they_are_not_json(r, desk, chat, ext, data):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"data": data}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer not JSON" and "data" not in result
+    assert "NaN" not in json.dumps(chat.puts) and "Infinity" not in json.dumps(chat.puts)
+
+
+def test_data_nested_too_deep_is_an_error_not_silence(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    deep = []
+    for _ in range(200_000):
+        deep = [deep]
+    ext.tab_answer = {"data": deep}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer not JSON" and chat._tab_actions.get("alice", 0) == 0
+
+
 def test_four_tab_requests_run_at_once_a_fifth_is_refused_and_each_finish_frees_a_place(r, desk, chat, ext, monkeypatch):
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
