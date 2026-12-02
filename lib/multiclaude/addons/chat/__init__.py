@@ -382,13 +382,14 @@ def addon_name(module):
     return module.__name__.rsplit(".", 1)[-1].replace("_", "-")
 
 
-def offered(hook, *args):
-    """(add-in, what it gave) for each add-in that's on and offers hook; one that fails is logged."""
+def offered(hook, *args, only=None):
+    """(add-in, what it gave) for each add-in that's on and offers hook (only the one called only,
+    when given); one that fails is logged."""
     from multiclaude import addons
     found = []
     for module in addons.active():
         fn = getattr(module, hook, None)
-        if fn is None:
+        if fn is None or only is not None and addon_name(module) != only:
             continue
         try:
             found.append((addon_name(module), fn(*args)))
@@ -398,8 +399,9 @@ def offered(hook, *args):
 
 
 def offer(name, hook, *args):
-    """What the add-in called name gives for hook, if it's on and offers it; else None."""
-    return next((given for addon, given in offered(hook, *args) if addon == name), None)
+    """What the add-in called name gives for hook, if it's on and offers it; else None. Only that
+    add-in's hook runs: another one offering the same hook never hears of it."""
+    return next((given for _, given in offered(hook, *args, only=name)), None)
 
 
 def extras(user):

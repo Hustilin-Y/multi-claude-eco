@@ -868,6 +868,37 @@ def test_an_add_in_that_cant_improve_it_leaves_the_text_and_says_why(r, desk, ch
                                                                   "one at a time: the last one is still being improved"]
 
 
+@pytest.fixture
+def twin(r, chat, ext, monkeypatch):
+    """A second stand-in add-in, "twin", offering the same hooks with the same action and model ids as ext."""
+    from multiclaude import addons
+    fake = Ext()
+    fake.__name__ = "multiclaude.addons.twin"
+    real = addons._module
+    monkeypatch.setattr(addons, "ALL", (*addons.ALL, "twin"))
+    monkeypatch.setattr(addons, "_module", lambda name: fake if name == "twin" else real(name))
+    write_json(r.paths.CONFIG, {"addons": ["chat", "ext", "twin"], "chat": {"screen": True}})
+    return fake
+
+
+def test_a_request_message_or_stop_reaches_only_the_add_in_it_names(r, desk, chat, ext, twin):
+    """Two add-ins with the same action and model ids: what names ext never runs twin's hook."""
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    desk.relay_inbound(message("review", kind="tab_action", action="ext:review", values={"repo": "a/b"}))
+    desk.relay_inbound(assist(client_id=OTHER_CID))
+    desk.relay_inbound(message("hi", client_id="2d1b5e40-7f6c-4e3d-9a0b-9c8d7e6f5a41", target="ext:m1"))
+    chat.on_tick(desk, time.time())
+    desk.relay_inbound(message("/stop", client_id="3e2c6f51-8a7d-4f4e-8b1c-ad9e8f7a6b52", target="ext:m1"))
+    chat.on_tick(desk, time.time())
+
+    assert [a for _, a, _ in ext.tab_actions] == ["review"] and [a[1] for a in ext.assists] == ["launch"]
+    assert [m[1] for m in ext.messages] == ["ext:m1"]
+    assert (twin.tab_actions, twin.assists, twin.messages, twin.stops) == ([], [], [], [])
+    assert {r["client_id"]: r["text"] for r in shown(chat, "assist_result")} == {
+        CID: "started", OTHER_CID: "Goal: an English brief."}
+
+
 def test_without_an_add_in_that_assists_there_is_no_button_and_a_request_goes_nowhere(r, desk, chat):
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
