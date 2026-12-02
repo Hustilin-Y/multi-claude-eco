@@ -2,6 +2,10 @@
 
 What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main` plus the topic branches merged into it. Newest first.
 
+## 2026-12-02
+
+- **Data answers for tab requests** (`up/chat-addin`, Hustilin-Y/multi-claude-eco#4). An add-in's `chat_tab_action` may return `{"text", "data"}` and the tab's `api.request` resolves to `{text, data}`, up to 256 KB per answer ("answer too large" over it, "answer not JSON" for data that isn't JSON). Tab requests run up to 4 at once per person ("too many requests" past that), form assists stay one at a time. A page opening later gets no old data. Deployed with `assistant relay deploy` before the router restart.
+
 ## 2026-11-29
 
 - **The control panel speaks English, Russian and Ukrainian** (`up/miniapp-languages`, korsicheg/multiclaude#9). It starts in Telegram's language and switches from Profile (RU / UA / EN), kept as `language` in `users.json`.
