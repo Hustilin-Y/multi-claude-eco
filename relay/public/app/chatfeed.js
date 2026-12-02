@@ -120,6 +120,7 @@ function take(conversation, event) {
       else conversation.status = event;
       return;
     case "assist_result":
+      if (conversation.assists[event.client_id]?.data !== undefined && event.data === undefined) return;  // a stripped copy never replaces the answer
       conversation.assists[event.client_id] = { text: event.text, error: event.error, ...(event.data !== undefined && { data: event.data }) };  // the form waiting for it reads it
       return;
     case "addon_state":

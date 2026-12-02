@@ -118,11 +118,17 @@ export function chatEnvelope(user, initData, { client_id: clientId, text, target
       ...(kind ? { kind, action, field, values } : {}), queued_at: now / 1000 } };
 }
 
+/* The client ids a page still waits an answer for (at most 8, well-formed ones only). */
+function waitingIds(waiting) {
+  if (!Array.isArray(waiting)) return [];
+  return waiting.slice(0, 8).filter((id) => typeof id === "string" && CLIENT_ID_RE.test(id));
+}
+
 async function feed(request, env) {
   const { user, refused } = await signedPerson(request, env, false);
   if (refused) return refused;
-  const { after } = await request.json().catch(() => ({}));
-  return inObject(env, "feed", user, { after: Math.max(0, Number(after) || 0) });
+  const { after, waiting } = await request.json().catch(() => ({}));
+  return inObject(env, "feed", user, { after: Math.max(0, Number(after) || 0), waiting: waitingIds(waiting) });
 }
 
 /* Older events, asked of the VM: {events, cursor}, or 504 when it doesn't answer in time. */
@@ -219,7 +225,7 @@ export async function inRelay(relay, url, request) {
   if (!chat.member(user)) return Response.json({ error: "stranger" }, { status: 403 });
   if (what === "member") return new Response(null, { status: 204 });
   if (what === "send") return chat.queue(user, body.envelope);
-  if (what === "feed") return chat.read(user, body.after);
+  if (what === "feed") return chat.read(user, body.after, Date.now(), FEED_WAIT_FOR, body.waiting);
   return new Response("not found", { status: 404 });
 }
 
@@ -273,26 +279,26 @@ export class ChatStore {
 
   /* {events, online}: with after 0 (a first read) the last BACKFILL events, and the router is asked
    * for the conversation so far; otherwise those after it, waiting up to waitFor for some. */
-  async read(user, after, now = Date.now(), waitFor = FEED_WAIT_FOR) {
+  async read(user, after, now = Date.now(), waitFor = FEED_WAIT_FOR, waiting = []) {
     this.forgetOld(now);
     this.tellRouter(user, after === 0, now);
-    let events = this.events(user, after);
+    let events = this.events(user, after, waiting);
     if (!events.length) {
       await this.newer(user, waitFor);
-      events = this.events(user, after);
+      events = this.events(user, after, waiting);
     }
     return new Response(`{"events":[${events.join(",")}],"online":${this.online()}}`,
       { headers: { "content-type": "application/json" } });
   }
 
   /* The events after seq after (the last BACKFILL for 0), with each add-in's latest state among them.
-   * A first read (0) gets no assist_result's data: an answer is for the page that asked. */
-  events(user, after) {
+   * A first read (0) gets no assist_result's data except for the client ids the page says it waits for. */
+  events(user, after, waiting = []) {
     const rows = after
       ? this.sql.exec("SELECT seq, body FROM chat_events WHERE user = ? AND seq > ? ORDER BY seq", user, after).toArray()
       : this.sql.exec("SELECT seq, body FROM chat_events WHERE user = ? ORDER BY seq DESC LIMIT ?", user, BACKFILL).toArray().reverse();
     const slots = this.sql.exec("SELECT seq, body FROM chat_slots WHERE user = ? AND seq > ?", user, after).toArray();
-    return [...rows, ...slots].sort((a, b) => a.seq - b.seq).map((row) => (after ? row.body : withoutData(row.body)));
+    return [...rows, ...slots].sort((a, b) => a.seq - b.seq).map((row) => (after ? row.body : withoutData(row.body, waiting)));
   }
 
   /* The router follows a person's feed only while their page reads it: a "chat_open" envelope on
@@ -353,10 +359,10 @@ export class ChatStore {
   }
 }
 
-function withoutData(body) {
+function withoutData(body, waiting) {
   if (!body.includes('"assist_result"')) return body;
   const event = JSON.parse(body);
-  if (event.kind !== "assist_result" || !("data" in event)) return body;
+  if (event.kind !== "assist_result" || !("data" in event) || waiting.includes(event.client_id)) return body;
   delete event.data;
   return JSON.stringify(event);
 }
@@ -374,6 +380,11 @@ export function fitted(event) {
 
 function cut(event, max) {
   let body = JSON.stringify(event);
+  if (max === REPLY_MAX) {
+    // the router counted the answer before it added seq and at, in a spaced form: count it the same way, never more
+    const { seq, at, ...sent } = event;
+    return bytes(JSON.stringify(sent)) <= max ? body : null;
+  }
   if (bytes(body) <= max) return body;
   if (event.kind === "addon_state" || max === REPLY_MAX) return null;
   const field = ["markdown", "text"].find((name) => typeof event[name] === "string");

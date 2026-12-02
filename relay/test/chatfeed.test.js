@@ -177,6 +177,10 @@ test("Improve shows only where the form's add-in can help, and only for text it 
   apply(conversation, [{ seq: 2, kind: "assist_result", client_id: "c2", text: "ok", data: { rows: [1] } }], true);
   assert.deepEqual(conversation.assists.c2.data, { rows: [1] });
   assert.equal(conversation.assists.c2.text, "ok");
+  apply(conversation, [{ seq: 3, kind: "assist_result", client_id: "c2", text: "ok" }], true);  // a stripped re-read
+  assert.deepEqual(conversation.assists.c2.data, { rows: [1] });
+  apply(conversation, [{ seq: 4, kind: "assist_result", client_id: "c2", text: "ok", data: { rows: [2] } }], false);
+  assert.deepEqual(conversation.assists.c2.data, { rows: [2] });
 });
 
 test("a tab's files: fetched once with the page's signature, kept as blob URLs, the oldest let go past the limit", async () => {

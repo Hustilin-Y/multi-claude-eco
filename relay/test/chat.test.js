@@ -278,6 +278,34 @@ test("a page's first read gets assist_result without data, a later read keeps it
   assert.deepEqual(later.data, { a: [1, 2] });
 });
 
+test("a data answer counted as the router counts it (before seq and at, spaced) at REPLY_MAX - 1 is kept", () => {
+  const head = '{"kind": "assist_result", "client_id": "c", "action": "ext:x", "field": null, "text": "ok", "data": "';
+  const router = (n) => head + "d".repeat(n) + '"}';
+  const size = (s) => new TextEncoder().encode(s).length;
+  const body = JSON.parse(router(REPLY_MAX - 1 - size(router(0))));
+  assert.equal(size(router(REPLY_MAX - 1 - size(router(0)))), REPLY_MAX - 1);
+  const stored = { ...body, seq: 123456, at: "2026-11-14T10:00:00.000Z" };
+  assert.ok(size(JSON.stringify(stored)) > REPLY_MAX);
+  assert.ok(fitted(stored));
+});
+
+test("a first read keeps data for the client ids the page waits for, strips the rest, and ignores bad ids", async (t) => {
+  const { env } = await chatRelay(t);
+  const A = "1c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30";
+  const B = "2c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30";
+  const answer = (seq, id) => ({ seq, kind: "assist_result", client_id: id, text: "ok", data: { n: seq } });
+  await relay.fetch(fromVm(String(ALICE), { events: [answer(1, A), answer(2, B)] }), env);
+  const read = async (body) => (await (await relay.fetch(fromPage("feed", signed(), body), env)).json()).events;
+
+  const kept = await read({ after: 0, waiting: [A, "x", 7, null, "not-an-id"] });
+  assert.deepEqual(kept.map((e) => "data" in e), [true, false]);
+  assert.deepEqual((await read({ after: 0, waiting: "nope" })).map((e) => "data" in e), [false, false]);
+  const many = Array.from({ length: 8 }, () => B).concat([A]);
+  assert.deepEqual((await read({ after: 0, waiting: many })).map((e) => "data" in e), [false, true]);
+  assert.deepEqual((await read({ after: 0 })).map((e) => "data" in e), [false, false]);
+  assert.deepEqual((await read({ after: 1, waiting: [] })).map((e) => "data" in e), [true]);
+});
+
 test("only the VM puts events and the members list", async (t) => {
   const { env } = await chatRelay(t);
   assert.equal((await relay.fetch(fromVm(String(ALICE), { events: [event(1)] }, "guess"), env)).status, 401);

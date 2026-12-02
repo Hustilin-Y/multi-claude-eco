@@ -38,6 +38,7 @@ const conversation = newConversation();
 let snapshot = null;                   // the control panel's snapshot: models, efforts, the bot's name
 let chatOn = false;
 let polling = false;
+const awaited = new Set();             // client ids of requests whose answer the page still waits for: a first read keeps their data
 let offlineSince = null;
 let relayDown = false;
 let stopping = null;                   // {since, timer} while a Stop waits for the turn to end
@@ -92,7 +93,7 @@ function screenOn() {
 async function peek() {
   try {
     for (let read = 0; read < 2 && !conversation.settings; read += 1) {
-      const answer = await relay("chat/feed", { after: read ? conversation.lastSeq : 0 });
+      const answer = await relay("chat/feed", feedBody(read ? conversation.lastSeq : 0));
       if (polling) return;  // a tab opened meanwhile, and reads the feed itself
       apply(conversation, answer.events, read === 0);
       draw();
@@ -169,9 +170,11 @@ async function mountTab(entry) {
     /* Send the add-in a request (chat_tab_action): {text, data} or {error}. Every check a message gets. */
     async request(id, values = {}) {
       const clientId = crypto.randomUUID();
+      awaited.add(clientId);
       try {
         await relay("chat/send", { client_id: clientId, text: String(id), kind: "tab_action", action: `${addon}:${id}`, values });
       } catch (error) {
+        awaited.delete(clientId);
         return { error: error instanceof Refused && error.error === "reopen" ? STRINGS.reopen : error.message };
       }
       return assisted(clientId);
@@ -288,7 +291,7 @@ async function poll() {
   try {
     while (currentTab !== "panel" && !document.hidden) {
       try {
-        const read = await relay("chat/feed", { after: fresh ? 0 : conversation.lastSeq });
+        const read = await relay("chat/feed", feedBody(fresh ? 0 : conversation.lastSeq));
         relayDown = false;
         wait = RETRY_FIRST;
         offlineSince = read.online ? null : offlineSince ?? Date.now();
@@ -771,6 +774,7 @@ function assistControls(action, field, input, valuesNow) {
     button.disabled = input.readOnly = true;
     button.classList.add("spinning");
     note.textContent = STRINGS.improving;
+    awaited.add(clientId);
     try {
       await relay("chat/send", { client_id: clientId, text, kind: "assist", action: action.id, field: field.name,
         values: valuesNow() });
@@ -784,6 +788,7 @@ function assistControls(action, field, input, valuesNow) {
         note.textContent = STRINGS.couldntImprove(result.error);
       }
     } catch (error) {
+      awaited.delete(clientId);
       note.textContent = STRINGS.couldntImprove(error instanceof Refused && error.error === "reopen" ? STRINGS.reopen
         : error.message);
     } finally {
@@ -798,6 +803,11 @@ function assistControls(action, field, input, valuesNow) {
   return el("div", { className: "assist-row" }, button, undo, note);
 }
 
+/* The body of a feed read: a first read (after 0) names the answers it still waits for. */
+function feedBody(after) {
+  return after ? { after } : { after, waiting: [...awaited].slice(-8) };
+}
+
 /* The assist_result event for clientId, as the feed brings it; an error after ASSIST_WITHIN. */
 function assisted(clientId) {
   return new Promise((resolve) => {
@@ -806,9 +816,12 @@ function assisted(clientId) {
       const result = conversation.assists[clientId];
       if (result) {
         delete conversation.assists[clientId];  // a big answer isn't kept in the page's memory
+        awaited.delete(clientId);
         resolve(result);
+      } else if (Date.now() - started > ASSIST_WITHIN) {
+        awaited.delete(clientId);
+        resolve({ error: STRINGS.noAnswer });
       }
-      else if (Date.now() - started > ASSIST_WITHIN) resolve({ error: STRINGS.noAnswer });
       else setTimeout(look, 250);
     };
     look();
