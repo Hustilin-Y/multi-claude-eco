@@ -695,6 +695,7 @@ class Ext:
         self.takes = True
         self.assists, self.assist_answer = [], {"text": "Goal: an English brief."}
         self.tab_actions, self.more_tabs = [], []
+        self.tab_answer = {"text": "started"}
 
     def chat_tabs(self, user):
         return [{"id": "runs", "title": "Runs"}, *self.more_tabs]
@@ -715,7 +716,9 @@ class Ext:
 
     def chat_tab_action(self, user, action, values):
         self.tab_actions.append((user.name, action, values))
-        return {"text": "started"}
+        if isinstance(self.tab_answer, Exception):
+            raise self.tab_answer
+        return self.tab_answer
 
     def chat_assist(self, user, action, field, values):
         self.assists.append((user.name, action, field, values))
@@ -891,6 +894,225 @@ def test_a_tab_names_its_own_module_and_its_requests_reach_its_add_in(r, desk, c
     assert ext.tab_actions == [("alice", "review", {"repo": "a/b", "branch": "main"})]
     assert [(r["client_id"], r["text"]) for r in shown(chat, "assist_result")] == [(CID, "started")]
     assert desk.users["alice"].queue == []
+
+
+def park_runs(chat, monkeypatch, parked):
+    """Hold each request's background run in parked, to run by hand; other background work goes at once."""
+    monkeypatch.setattr(chat, "later", lambda fn, *args: parked.append(lambda: fn(*args)) if fn.__name__ == "run" else fn(*args))
+
+
+def tab_request(client_id=CID):
+    return message("go", client_id=client_id, kind="tab_action", action="ext:review", values={})
+
+
+def test_a_tab_answer_may_carry_json_data_and_text_defaults_to_ok(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"text": "done", "data": {"a": [1, 2]}}
+    desk.relay_inbound(tab_request())
+    ext.tab_answer = {"data": [1, "x", None]}
+    desk.relay_inbound(tab_request(OTHER_CID))
+    ext.tab_answer = {"text": "plain"}
+    desk.relay_inbound(tab_request("2d1b5e40-7f6c-4e3d-9a0b-9c8d7e6f5a41"))
+    chat.on_tick(desk, time.time())
+
+    first, second, third = shown(chat, "assist_result")
+    assert (first["text"], first["data"]) == ("done", {"a": [1, 2]})
+    assert (second["text"], second["data"]) == ("ok", [1, "x", None])
+    assert "data" not in third and third["text"] == "plain"
+
+
+def test_an_answer_waiting_for_the_relay_survives_a_backfill_that_starts_before_it_is_put(r, desk, chat, ext):
+    alice = desk.users["alice"]
+    session_transcript(r, alice)
+    open_page(desk, chat)
+    feed = chat.feed_of(alice)
+    feed.add({"kind": "assist_result", "client_id": CID, "action": "ext:review", "text": "done", "data": {"a": 1}})
+    desk.relay_inbound({"type": "chat_open", "payload": {"user": ALICE_CHAT, "backfill": True}})  # before any put
+    chat.on_tick(desk, time.time())
+
+    [answer] = shown(chat, "assist_result")
+    assert (answer["client_id"], answer["data"]) == (CID, {"a": 1})
+
+
+def test_data_is_kept_when_it_is_falsy_and_dropped_from_an_error(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"data": None}
+    desk.relay_inbound(tab_request())
+    ext.tab_answer = {"error": "no", "data": {"x": 1}}
+    desk.relay_inbound(tab_request(OTHER_CID))
+    chat.on_tick(desk, time.time())
+
+    first, second = shown(chat, "assist_result")
+    assert first["text"] == "ok" and first["data"] is None
+    assert second["error"] == "no" and "data" not in second and "text" not in second
+
+
+def test_an_answer_over_reply_max_becomes_an_error_and_the_log_never_holds_the_data(r, desk, chat, ext, capsys):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"text": "t", "data": "SECRETDATA" * 30_000}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer too large" and "data" not in result and "text" not in result
+    err = capsys.readouterr().err
+    assert "ext:review" in err and "SECRETDATA" not in err
+
+
+def test_an_answer_one_byte_under_reply_max_passes_whole(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    event = {"kind": "assist_result", "client_id": CID, "action": "ext:review", "field": None, "text": "ok", "data": ""}
+    room = chat.REPLY_MAX - 1 - len(json.dumps(event, ensure_ascii=False).encode())
+    ext.tab_answer = {"data": "é" * (room // 2) + "x" * (room % 2)}  # 2-byte characters count as bytes
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    bare = {k: v for k, v in result.items() if k not in ("seq", "at")}
+    assert len(json.dumps(bare, ensure_ascii=False).encode()) == chat.REPLY_MAX - 1
+    assert "error" not in result and result["data"].startswith("é")
+
+
+def test_data_that_is_not_json_is_an_error_not_a_crash(r, desk, chat, ext, capsys):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"text": "t", "data": {1, 2}}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer not JSON" and "data" not in result
+    assert "ext:review" in capsys.readouterr().err
+    assert chat._tab_actions.get("alice", 0) == 0
+
+
+@pytest.mark.parametrize("data", [float("nan"), {"a": [1, float("inf")]}, {"a": -float("inf")}])
+def test_nan_and_infinity_in_data_are_an_error_since_they_are_not_json(r, desk, chat, ext, data):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"data": data}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer not JSON" and "data" not in result
+    assert "NaN" not in json.dumps(chat.puts) and "Infinity" not in json.dumps(chat.puts)
+
+
+def test_data_nested_too_deep_is_an_error_not_silence(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    deep = []
+    for _ in range(200_000):
+        deep = [deep]
+    ext.tab_answer = {"data": deep}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+
+    (result,) = shown(chat, "assist_result")
+    assert result["error"] == "answer not JSON" and chat._tab_actions.get("alice", 0) == 0
+
+
+def test_four_tab_requests_run_at_once_a_fifth_is_refused_and_each_finish_frees_a_place(r, desk, chat, ext, monkeypatch):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    parked = []
+    park_runs(chat, monkeypatch, parked)
+    cids = [f"{n}c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30" for n in range(1, 7)]
+    for cid in cids[:5]:
+        desk.relay_inbound(tab_request(cid))
+    chat.on_tick(desk, time.time())
+
+    assert len(parked) == 4
+    (refused,) = shown(chat, "assist_result")
+    assert (refused["client_id"], refused["error"]) == (cids[4], "too many requests")
+    parked.pop(0)()
+    desk.relay_inbound(tab_request(cids[5]))
+    chat.on_tick(desk, time.time())
+    assert len(parked) == 4 and len(shown(chat, "assist_result")) == 2
+    for run in list(parked):
+        run()
+    assert chat._tab_actions.get("alice", 0) == 0
+
+
+def test_a_failing_add_in_frees_its_place(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = RuntimeError("boom")
+    for n in range(6):
+        desk.relay_inbound(tab_request(f"{n}d0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30"))
+    chat.on_tick(desk, time.time())
+
+    assert [x["error"] for x in shown(chat, "assist_result")] == ["that add-in can't do it now"] * 6
+    assert chat._tab_actions.get("alice", 0) == 0
+
+
+def test_a_tab_request_does_not_block_an_assist_and_assist_stays_one_at_a_time(r, desk, chat, ext, monkeypatch):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    parked = []
+    park_runs(chat, monkeypatch, parked)
+    desk.relay_inbound(assist())
+    desk.relay_inbound(tab_request(OTHER_CID))
+    desk.relay_inbound(assist(client_id="3e1b5e40-7f6c-4e3d-9a0b-9c8d7e6f5a41"))
+    chat.on_tick(desk, time.time())
+
+    assert len(parked) == 2
+    (refused,) = shown(chat, "assist_result")
+    assert refused["error"] == "one at a time: the last one is still being improved"
+
+
+def test_a_page_that_opens_later_is_never_handed_an_old_answers_data(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    ext.tab_answer = {"data": {"big": [1, 2, 3]}}
+    desk.relay_inbound(tab_request())
+    chat.on_tick(desk, time.time())
+    assert len(shown(chat, "assist_result")) == 1
+
+    chat.puts.clear()
+    desk.relay_inbound({"type": "chat_open", "payload": {"user": ALICE_CHAT, "backfill": True}})
+    chat.on_tick(desk, time.time() + 1)
+    assert [e for e in shown(chat) if e["kind"] == "assist_result"] == []
+
+
+def test_one_put_holds_only_what_the_relay_takes_and_the_rest_goes_next(r, desk, chat, monkeypatch):
+    alice = desk.users["alice"]
+    session_transcript(r, alice)
+    open_page(desk, chat)
+    feed = chat.feed_of(alice)
+    monkeypatch.setattr(chat.feed, "PUT_BATCH_MAX", 5_000)
+    feed.putting = True  # the relay is busy: events queue up
+    for n in range(6):
+        feed.add({"kind": "assist_result", "client_id": f"c{n}", "action": "ext:a", "field": None, "text": "ok",
+                  "data": "x" * 2_000})
+    feed.putting = False
+    chat.puts.clear()
+    feed.replace = True
+    for tick in range(10):  # each tick of the router puts one batch
+        feed.flush(time.time() + tick + 1, chat.later)
+
+    bodies = [b for _, b in chat.puts]
+    assert len(bodies) >= 3 and all(len(json.dumps(b)) <= 5_000 + 200 for b in bodies)
+    assert [b["replace"] for b in bodies] == [True] + [False] * (len(bodies) - 1)
+    assert [e["client_id"] for b in bodies for e in b["events"] if e["kind"] == "assist_result"] == [f"c{n}" for n in range(6)]
+    assert feed.pending == []
+
+
+def test_a_single_event_over_the_batch_limit_still_goes_alone(r, desk, chat, monkeypatch):
+    alice = desk.users["alice"]
+    session_transcript(r, alice)
+    open_page(desk, chat)
+    feed = chat.feed_of(alice)
+    monkeypatch.setattr(chat.feed, "PUT_BATCH_MAX", 100)
+    chat.puts.clear()
+    feed.add({"kind": "assist_result", "client_id": "c0", "action": "ext:a", "field": None, "text": "ok", "data": "x" * 2_000})
+    feed.flush(time.time() + 1, chat.later)
+    assert [len(b["events"]) for _, b in chat.puts] == [1]
 
 
 # --- the file channel: an add-in's file for one person, through the relay's R2 bucket -----------------

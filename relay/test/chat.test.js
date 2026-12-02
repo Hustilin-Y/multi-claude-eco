@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 
-import { BACKFILL, EVENTS_KEPT, EVENTS_KEPT_FOR, EVENT_MAX, SENDS_PER_MINUTE, chatEnvelope, chatMessage, fitted } from "../src/chat.js";
+import { BACKFILL, EVENTS_KEPT, EVENTS_KEPT_FOR, EVENT_MAX, REPLY_MAX, SENDS_PER_MINUTE, chatEnvelope, chatMessage, fitted } from "../src/chat.js";
 import relay from "../src/index.js";
 import { fakeSocket, namespaceOf, newRelay } from "./fakes.js";
 
@@ -238,6 +238,72 @@ test("an event too big with no text to cut is left out, said in the log, and the
   assert.deepEqual(warned.mock.calls.map((call) => call.arguments[0]),
     [`chat: a step event (seq 2) over ${EVENT_MAX} bytes was left out`]);
   assert.doesNotMatch(warned.mock.calls[0].arguments[0], /yyy/);
+});
+
+test("an assist_result with data is kept whole up to REPLY_MAX, never cut, and left out over it", (t) => {
+  const warned = t.mock.method(console, "warn", () => {});
+  const answer = (seq, size, extra = {}) => ({ seq, kind: "assist_result", client_id: "c", action: "ext:x", text: "ok", data: { rows: "r".repeat(size) }, ...extra });
+  const size = (body) => new TextEncoder().encode(body).length;
+
+  const mid = fitted(answer(1, 200 * 1024));
+  assert.equal(JSON.parse(mid).data.rows.length, 200 * 1024);
+  assert.equal(fitted(answer(2, 300 * 1024)), null);
+  assert.deepEqual(warned.mock.calls.map((call) => call.arguments[0]),
+    [`chat: a assist_result event (seq 2) over ${REPLY_MAX} bytes was left out`]);
+  assert.doesNotMatch(warned.mock.calls[0].arguments[0], /rrr/);
+
+  const base = size(JSON.stringify(answer(3, 0)));
+  const edge = fitted(answer(3, REPLY_MAX - base - 4));
+  assert.ok(edge && size(edge) <= REPLY_MAX && size(edge) > REPLY_MAX - 8);
+
+  // no data: today's EVENT_MAX rules; other kinds unchanged
+  assert.equal(fitted({ seq: 4, kind: "assist_result", client_id: "c", error: "e".repeat(40_000) }), null);
+  assert.notEqual(fitted({ seq: 5, kind: "addon_state", addon: "ext", state: { a: "s".repeat(40_000) } }), null);
+  const model = fitted(event(6, "model_message", { markdown: "m".repeat(20_000) }));
+  assert.ok(size(model) <= EVENT_MAX);
+  assert.ok(JSON.parse(model).markdown.endsWith("… (full text in Telegram)"));
+});
+
+test("a page's first read gets assist_result without data, a later read keeps it", async (t) => {
+  const { queue, env } = await chatRelay(t);
+  const answer = { seq: 2, kind: "assist_result", client_id: "c", action: "ext:x", text: "ok", data: { a: [1, 2] } };
+  await relay.fetch(fromVm(String(ALICE), { events: [event(1), answer] }), env);
+
+  const first = await (await relay.fetch(fromPage("feed", signed(), { after: 0 }), env)).json();
+  assert.deepEqual(first.events.map((e) => e.seq), [1, 2]);
+  assert.equal("data" in first.events[1], false);
+  assert.equal(first.events[1].text, "ok");
+
+  const later = JSON.parse(queue.chat.events(String(ALICE), 1)[0]);
+  assert.deepEqual(later.data, { a: [1, 2] });
+});
+
+test("a data answer counted as the router counts it (before seq and at, spaced) at REPLY_MAX - 1 is kept", () => {
+  const head = '{"kind": "assist_result", "client_id": "c", "action": "ext:x", "field": null, "text": "ok", "data": "';
+  const router = (n) => head + "d".repeat(n) + '"}';
+  const size = (s) => new TextEncoder().encode(s).length;
+  const body = JSON.parse(router(REPLY_MAX - 1 - size(router(0))));
+  assert.equal(size(router(REPLY_MAX - 1 - size(router(0)))), REPLY_MAX - 1);
+  const stored = { ...body, seq: 123456, at: "2026-11-14T10:00:00.000Z" };
+  assert.ok(size(JSON.stringify(stored)) > REPLY_MAX);
+  assert.ok(fitted(stored));
+});
+
+test("a first read keeps data for the client ids the page waits for, strips the rest, and ignores bad ids", async (t) => {
+  const { env } = await chatRelay(t);
+  const A = "1c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30";
+  const B = "2c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30";
+  const answer = (seq, id) => ({ seq, kind: "assist_result", client_id: id, text: "ok", data: { n: seq } });
+  await relay.fetch(fromVm(String(ALICE), { events: [answer(1, A), answer(2, B)] }), env);
+  const read = async (body) => (await (await relay.fetch(fromPage("feed", signed(), body), env)).json()).events;
+
+  const kept = await read({ after: 0, waiting: [A, "x", 7, null, "not-an-id"] });
+  assert.deepEqual(kept.map((e) => "data" in e), [true, false]);
+  assert.deepEqual((await read({ after: 0, waiting: "nope" })).map((e) => "data" in e), [false, false]);
+  const many = Array.from({ length: 8 }, () => B).concat([A]);
+  assert.deepEqual((await read({ after: 0, waiting: many })).map((e) => "data" in e), [false, true]);
+  assert.deepEqual((await read({ after: 0 })).map((e) => "data" in e), [false, false]);
+  assert.deepEqual((await read({ after: 1, waiting: [] })).map((e) => "data" in e), [true]);
 });
 
 test("only the VM puts events and the members list", async (t) => {

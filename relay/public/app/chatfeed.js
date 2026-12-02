@@ -82,7 +82,7 @@ const BUSY = new Set(["waking", "thinking", "tool", "waiting_approval"]);
 
 export function newConversation() {
   return { items: [], lastSeq: 0, status: null, settings: null, cursor: undefined, targets: {}, addonStates: {},
-    assists: {} };
+    assists: {}, awaited: new Set() };  // awaited: client ids whose answer the page waits for, the only assist_results it keeps
 }
 
 /* Whether events (as they came, oldest first) skip a seq after last, the one the page had: they're
@@ -120,7 +120,9 @@ function take(conversation, event) {
       else conversation.status = event;
       return;
     case "assist_result":
-      conversation.assists[event.client_id] = { text: event.text, error: event.error };  // the form waiting for it reads it
+      if (!conversation.awaited.has(event.client_id)) return;  // another device's, or one that came after the page gave up
+      if (conversation.assists[event.client_id]?.data !== undefined && event.data === undefined) return;  // a stripped copy never replaces the answer
+      conversation.assists[event.client_id] = { text: event.text, error: event.error, ...(event.data !== undefined && { data: event.data }) };  // the form waiting for it reads it
       return;
     case "addon_state":
       conversation.addonStates[event.addon] = event.state;  // the newest only, for the add-in's tab
