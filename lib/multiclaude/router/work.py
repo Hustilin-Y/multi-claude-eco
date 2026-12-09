@@ -456,7 +456,10 @@ class Worker:
         if session.restart_requested:
             session.restart_requested = False
             restart_fresh(session, now)
-        if (self.watches_approvals and (session.turn.busy or session.turn.stalled or session.approval or session.queue)
+        # Asleep, it has no pane to read a dialog off. Its turn can still look busy (something else wrote a
+        # transcript in its folder), and reading the missing pane would fail every pass before the wake below.
+        if (self.watches_approvals and not session.asleep()
+                and (session.turn.busy or session.turn.stalled or session.approval or session.queue)
                 and (session.approval and session.approval.answer or now - self.last_check >= approvals.CHECK_EVERY)):
             self.last_check = now
             if not safeguards.check(session):

@@ -1979,6 +1979,30 @@ def test_a_message_wakes_a_sleeping_assistant_and_is_typed_once_its_switches_are
     assert sent(r) == []
 
 
+def test_a_sleeping_assistant_is_woken_though_its_turn_looks_busy_and_it_has_no_pane(r, desk, monkeypatch):
+    # Something else writing a transcript in the same folder (a `claude -p` run there) can make a sleeping
+    # assistant's turn look busy. With no pane there is no dialog to read, and that must not stop the wake.
+    alice = desk.users["alice"]
+    r.asleep.mark("alice")
+    commands = woken(monkeypatch)
+    monkeypatch.setattr(alice, "ready", lambda: True)
+    monkeypatch.setattr(alice, "type_message", lambda header, body: None)
+    shown = alice.pane.screen
+
+    def pane_while_awake():
+        if alice.asleep():
+            raise subprocess.CalledProcessError(1, ["tmux", "capture-pane"])
+        return shown()
+
+    monkeypatch.setattr(alice.pane, "screen", pane_while_awake)
+    desk.inbound(channel("good morning"))
+    alice.turn.only_queued = False  # the stray transcript's reply: busy with "something Claude Code has"
+
+    desk.workers["alice"].step(time.time() + r.work.GATHER)
+
+    assert commands == [["assistant", "wake", "alice"]] and not alice.asleep() and alice.queue == []
+
+
 def test_a_sleeping_assistant_sleeps_on_while_nothing_comes_for_it(r, desk, monkeypatch):
     alice = desk.users["alice"]
     r.asleep.mark("alice")
