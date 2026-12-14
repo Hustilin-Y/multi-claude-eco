@@ -201,6 +201,12 @@ Each person's assistant holds 350 to 600 MB while it runs, whether or not anyone
 
 The router reads it within a minute, with no restart; take it out to turn this off again (anyone asleep then wakes with their next message, as before). An assistant that has been idle that long has its whole tmux session ended, and the person's next message starts it again with its conversation: that first answer takes some seconds longer, with "typing…" showing meanwhile, and their session-only `/model` and `/effort` are put back first. An assistant stays up while it works, while a command or a program it listed with `assistant background` runs, and while it has something scheduled inside Claude Code (CronCreate, `/loop`), which only a running session carries out; scheduled jobs in the crontab never need the session. `assistant status`, `assistant health`, `/usage` and the control panel show such an assistant as asleep, the health alerts don't count it as missing, and `assistant wake <name>` starts it by hand, before `assistant attach <name>` say.
 
+When the conversation it resumes is old and large, Claude Code first asks whether to resume it from a summary or in full. The router answers that for the person: from a summary unless `config.json` says otherwise. A summary costs little but the assistant keeps only the gist of the earlier conversation, not its exact words. The full conversation keeps everything, but re-reading it once the prompt cache has gone cold uses a large share of the usage limits. To always resume in full:
+
+```json
+{"resume_old_session": "full"}
+```
+
 The front desk, a Claude Code session with the Telegram plugin's two Bun processes, holds another 300 to 400 MB, and spends a small model turn on every message, only to pass messages on. To have the router poll Telegram itself instead:
 
 ```json

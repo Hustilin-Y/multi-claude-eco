@@ -2,6 +2,10 @@
 
 What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main` plus the topic branches merged into it. Newest first.
 
+## 2026-12-14
+
+- **Claude Code's "resume from summary or in full?" question is answered by the router** (`fix/resume-session-prompt`). Woken for a message after 30 idle minutes, an assistant whose conversation was old and large (1h 29m, 336.5k tokens) came up behind Claude Code 2.1.346's question "Resume from summary (instant, recommended) / Resume full session as-is / Don't ask again". The message box never showed, so the message waited, and the person only heard that something on the screen was in the way. The worker now answers it while the assistant wakes and while work waits in its queue (after an update restart or a crash too), with `"resume_old_session"` from `config.json`: `"summary"` (the default) or `"full"`, and logs the question and the answer. Router restart only, and the setting is read at each answer.
+
 ## 2026-12-09
 
 - **A sleeping assistant is woken even when its turn looks busy** (`fix/dialog-check-without-pane`). The worker read dialogs off the pane whenever the turn looked busy, and a transcript written by something else in the assistant's folder (a `claude -p` run there) made a sleeping one look busy: every pass failed on the missing pane before the wake, so its queued message waited. The dialog check now skips a sleeping assistant. Router restart only.
