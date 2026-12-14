@@ -223,6 +223,39 @@ def safeguard_dialog(screen):
     return Dialog(" ".join(body), tuple(options), None)
 
 
+# Claude Code's question when it resumes a conversation that is old and large (`--continue` after a restart or
+# a wake from sleep): "This session is 1h 29m old and 336.5k tokens. Resuming the full session uses a lot of your
+# usage limits. ...", then "❯ 1. Resume from summary (instant, recommended)", "2. Resume full session as-is",
+# "3. Don't ask again" and "enter to confirm · esc to cancel". It takes the message box's place before the
+# conversation is up, and nothing in the transcript says it is open.
+RESUME_SUMMARY = "Resume from summary"
+RESUME_FULL = "Resume full session"
+RESUME_CONFIRM = "enter to confirm"
+
+
+def resume_dialog(screen):
+    """The question how to resume an old, large conversation, or None. Its options must sit right above the
+    newest "enter to confirm" line, with nothing of the conversation below it: the same words quoted in the
+    conversation, above the message box, are not a dialog to answer."""
+    lines = without_side_panel(screen).splitlines()
+    hint = max((i for i, line in enumerate(lines) if RESUME_CONFIRM in line.lower()), default=None)
+    if hint is None or any(line.lstrip().startswith(CONVERSATION_MARKS) for line in lines[hint + 1:]):
+        return None
+    options, top = [], hint
+    for i in range(hint - 1, -1, -1):
+        if m := OPTION_RE.match(lines[i]):
+            options.insert(0, (bool(m[1]), m[2]))
+            top = i
+        elif options or lines[i].strip():
+            break
+    labels = [label for _, label in options]
+    if not (any(label.startswith(RESUME_SUMMARY) for label in labels)
+            and any(label.startswith(RESUME_FULL) for label in labels)):
+        return None
+    body = [line.strip() for line in lines[dialog_top(lines, top) + 1:top] if line.strip()]
+    return Dialog(" ".join(body), tuple(options), None)
+
+
 # Claude Code's message box sits between the screen's last two full-width rules, its first line
 # after a ❯. Every message the router types starts with its header in brackets: "[Telegram from …".
 PROMPT = "❯"

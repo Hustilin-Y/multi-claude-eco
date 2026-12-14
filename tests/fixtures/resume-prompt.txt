@@ -1,0 +1,14 @@
+● Here is the summary you asked for. The report covers the last three weeks.
+
+✻ Cogitated for 3m 7s · done 11:11 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  This session is 1h 29m old and 336.5k tokens.
+
+  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+
+  ❯ 1. Resume from summary (instant, recommended)
+    2. Resume full session as-is
+    3. Don't ask again
+
+  enter to confirm · esc to cancel

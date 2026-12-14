@@ -2467,6 +2467,128 @@ def test_the_front_desk_is_never_watched_for_dialogs(r, desk, monkeypatch):
     assert r.api_calls == []
 
 
+# --- Claude Code's question on resuming an old, large conversation ---------------------------------
+
+def test_the_resume_question_is_read_off_the_screen(r):
+    dialog = r.claude_ui.resume_dialog(captured("resume-prompt.txt"))
+
+    assert [label for _, label in dialog.options] == ["Resume from summary (instant, recommended)",
+                                                      "Resume full session as-is", "Don't ask again"]
+    assert dialog.cursor == 0 and dialog.deny_in is None
+    assert dialog.find(r.claude_ui.RESUME_SUMMARY) == 0 and dialog.find(r.claude_ui.RESUME_FULL) == 1
+    assert dialog.text == ("This session is 1h 29m old and 336.5k tokens. Resuming the full session uses a lot of "
+                           "your usage limits. Resuming from a summary uses less.")
+    assert not r.claude_ui.message_box_shown(captured("resume-prompt.txt"))
+    assert r.claude_ui.approval_dialog(captured("resume-prompt.txt")) is None
+    assert r.claude_ui.safeguard_dialog(captured("resume-prompt.txt")) is None
+    for name in ("approval-dialog.txt", "safeguard-dialog.txt", "message-put-back.txt", "message-box-empty.txt"):
+        assert r.claude_ui.resume_dialog(captured(name)) is None
+
+
+def test_the_resume_question_quoted_in_the_conversation_is_not_a_dialog(r):
+    quoted = ("● Claude Code asked:\n"
+              "  ❯ 1. Resume from summary (instant, recommended)\n"
+              "    2. Resume full session as-is\n"
+              "    3. Don't ask again\n"
+              "  enter to confirm · esc to cancel\n\n")
+    assert r.claude_ui.resume_dialog(quoted + captured("message-box-empty.txt")) is None
+
+
+@pytest.fixture
+def old_session(r, desk, monkeypatch):
+    """Alice's assistant just started on an old, large conversation, Claude Code's resume question on its screen.
+    Down moves the cursor to the full resume, Enter answers and the message box comes up."""
+    alice = desk.users["alice"]
+
+    def screen():
+        keys = [args[-1] for args, _ in r.keystrokes]
+        if "Enter" in keys:
+            return captured("message-box-empty.txt")
+        text = captured("resume-prompt.txt")
+        if "Down" in keys:
+            text = text.replace("❯ 1. Resume from", "  1. Resume from").replace("  2. Resume full", "❯ 2. Resume full")
+        return text
+
+    monkeypatch.setattr(alice.pane, "screen", screen)
+    monkeypatch.setattr(r.claude_ui, "SETTLE", 0)
+    return alice
+
+
+def keys_pressed(r):
+    return [args[-1] for args, _ in r.keystrokes if args[0] == "send-keys"]
+
+
+def test_the_resume_question_is_answered_from_a_summary_by_default(r, desk, old_session, capsys):
+    assert r.work.resume.check(old_session) is True
+
+    assert keys_pressed(r) == ["Enter"]  # the cursor is on "Resume from summary" already
+    err = capsys.readouterr().err
+    assert "answered Resume from summary" in err and "336.5k tokens" in err
+    assert r.api_calls == []  # nothing to tell the person
+
+
+def test_the_resume_question_is_answered_with_the_full_session_when_config_says_so(r, desk, old_session, capsys):
+    write_json(r.paths.CONFIG, {"resume_old_session": "full"})
+
+    assert r.work.resume.check(old_session) is True
+
+    assert keys_pressed(r) == ["Down", "Enter"] and "1" not in keys_pressed(r)
+    assert "answered Resume full session" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("setting", ["ask", "", 2, None])
+def test_an_unknown_resume_setting_means_a_summary(r, setting):
+    write_json(r.paths.CONFIG, {"resume_old_session": setting})
+    assert r.work.resume.config.resume_old_session() == "summary"
+
+
+def test_without_the_resume_question_nothing_is_pressed(r, desk, monkeypatch):
+    alice = desk.users["alice"]
+    monkeypatch.setattr(alice.pane, "screen", lambda: captured("message-box-empty.txt"))
+    assert r.work.resume.check(alice) is False and r.keystrokes == []
+
+
+def test_a_resume_question_whose_pane_is_gone_is_not_answered(r, desk, monkeypatch):
+    alice = desk.users["alice"]
+
+    def gone():
+        raise subprocess.CalledProcessError(1, ["tmux", "capture-pane"])
+
+    monkeypatch.setattr(alice.pane, "screen", gone)
+    assert r.work.resume.check(alice) is False and r.keystrokes == []
+
+
+def test_a_sleeping_assistant_woken_into_the_resume_question_gets_the_message(r, desk, old_session, monkeypatch):
+    # 14 Dec 2026: woken for a message after 30 idle minutes, Alice's assistant came up behind this question,
+    # the message box never showed, and the message waited until "something on the screen is in the way".
+    alice = old_session
+    r.asleep.mark("alice")
+    commands, typed = woken(monkeypatch), []
+    monkeypatch.setattr(alice, "ready", lambda: True)
+    monkeypatch.setattr(alice, "type_message", lambda header, body: typed.append(body))
+    monkeypatch.setattr(r.session, "POLL", 0.01)
+
+    desk.inbound(channel("good morning"))
+    desk.workers["alice"].step(time.time() + r.work.GATHER)
+
+    assert commands == [["assistant", "wake", "alice"]] and not alice.asleep()
+    assert keys_pressed(r) == ["Enter"] and typed == ["good morning"] and alice.queue == []
+    assert sent(r) == []  # no "your message is waiting"
+
+
+def test_the_resume_question_after_a_restart_is_answered_before_queued_work(r, desk, old_session, monkeypatch):
+    # An update restart or a crash starts claude again with --continue, and the question can come up then too.
+    alice = old_session
+    typed = []
+    monkeypatch.setattr(alice, "ready", lambda: True)
+    monkeypatch.setattr(alice, "type_message", lambda header, body: typed.append(body))
+
+    desk.inbound(channel("good morning"))
+    desk.workers["alice"].step(time.time() + r.work.GATHER)
+
+    assert keys_pressed(r) == ["Enter"] and typed == ["good morning"] and alice.queue == []
+
+
 # --- /stop and a waiting /clear ----------------------------------------------------------------
 
 ESCAPE = (("send-keys", "-t", "=u-alice:", "Escape"), None)

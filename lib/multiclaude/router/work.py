@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from multiclaude import addons, bot, questions, telegram
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import approvals, inbound, safeguards, switching
+from multiclaude.router import approvals, inbound, resume, safeguards, switching
 from multiclaude.router.session import DialogOpen
 
 DELIVER_TIMEOUT = 120  # how long work waits for a (re)starting assistant
@@ -462,7 +462,7 @@ class Worker:
                 and (session.turn.busy or session.turn.stalled or session.approval or session.queue)
                 and (session.approval and session.approval.answer or now - self.last_check >= approvals.CHECK_EVERY)):
             self.last_check = now
-            if not safeguards.check(session):
+            if not (safeguards.check(session) or resume.check(session)):
                 approvals.check(session)
         if session.queue and not session.approval:
             if session.asleep():

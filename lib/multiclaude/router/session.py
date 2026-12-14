@@ -9,7 +9,7 @@ import time
 from multiclaude import asleep, background, bot, jsonfile, paths, tmux
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import claude_ui, recovery
+from multiclaude.router import claude_ui, recovery, resume
 from multiclaude.router.transcript import CLEAR_MARKER, INTERRUPTED_MARKER, Tail
 from multiclaude.router.turn import STALE_AFTER, Turn, turn_event
 
@@ -244,9 +244,11 @@ class Session:
         asleep.unmark(self.name)
         deadline = time.time() + WAKE_TIMEOUT
         while time.time() < deadline:
-            if self.ready() and self.message_box_shown():
-                self.turn.last_write = time.time()  # awake from now: no sooner asleep again, or judged stuck
-                return True
+            if self.ready():
+                if self.message_box_shown():
+                    self.turn.last_write = time.time()  # awake from now: no sooner asleep again, or judged stuck
+                    return True
+                resume.check(self)  # an old, large conversation may first ask how to resume it
             time.sleep(POLL)
         log(f"{self.name}: it didn't come up within {WAKE_TIMEOUT}s of waking it")
         return False
