@@ -207,10 +207,12 @@ STAY = "Stay on"
 
 
 def safeguard_dialog(screen):
-    """The safeguards' model-switch question on screen, or None."""
+    """The safeguards' model-switch question on screen, or None. Only the question in a dialog box counts: its
+    line starts the screen line with the box's border, and a full-width rule is above it with no conversation line
+    in between. The same words printed in the conversation (indented, under a ●) are not a dialog to answer."""
     lines = without_side_panel(screen).splitlines()
-    at = max((i for i, line in enumerate(lines) if SAFEGUARD in line), default=None)
-    if at is None:
+    at = max((i for i, line in enumerate(lines) if SAFEGUARD in line and line.startswith("│")), default=None)
+    if at is None or not _below_a_rule(lines, at):
         return None
     options, body = [], []
     for line in lines[at:]:
@@ -221,6 +223,17 @@ def safeguard_dialog(screen):
     if not any(label.startswith(STAY) for _, label in options):
         return None
     return Dialog(" ".join(body), tuple(options), None)
+
+
+def _below_a_rule(lines, at):
+    """Whether a full-width rule, drawn from the screen's first column, is above line at with no line of the
+    conversation in between: where Claude Code draws a dialog in the message box's place."""
+    for line in reversed(lines[:at]):
+        if RULE_RE.match(line):
+            return True
+        if line.lstrip().startswith(CONVERSATION_MARKS):
+            return False
+    return False
 
 
 # Claude Code's message box sits between the screen's last two full-width rules, its first line

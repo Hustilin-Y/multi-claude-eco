@@ -14,14 +14,14 @@ PUT_BACK_WAIT = 5  # seconds for Claude Code to put the stopped message back in 
 
 
 def check(session):
-    """Answer the question if it is on screen. Whether it was. Runs in the session's worker thread."""
+    """Answer the question if it is on screen. Whether it was answered. Runs in the session's worker thread."""
     dialog = claude_ui.safeguard_dialog(session.pane.screen())
     if dialog is None:
         return False
     problem = claude_ui.choose(session.pane, dialog, claude_ui.STAY, read=claude_ui.safeguard_dialog)
-    if problem:
+    if problem:  # not answered: the worker still checks for an approval dialog, and tries again on its next step
         log(f"{session.name}: the model's safeguards stopped a reply, and answering Stay failed: {problem}")
-        return True
+        return False
     log(f"{session.name}: the model's safeguards stopped a reply; answered Stay")
     if session.wait_screen(claude_ui.holds_typed_message, PUT_BACK_WAIT) is not None:
         session.empty_message_box()  # ends the turn too
