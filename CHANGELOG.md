@@ -5,6 +5,7 @@ What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main`
 ## 2026-12-15
 
 - **Development rules for this fork** (`own/dev-rules`): `docs/development.md` holds the branch model, tests, what needs the owner's OK and the several-sessions rules for development sessions, kept out of the root `CLAUDE.md` (the front-desk prompt). Documentation only: no restart.
+- **Shared rules v2 in `docs/development.md`** (`own/dev-rules`): worker sessions push their own branch, a five-line card before the owner's OK for releases and deploys, a fresh-context review before a release, one folder for hand-made worktrees, and the project map refreshed at release. Documentation only: no restart.
 
 ## 2026-12-14
 
