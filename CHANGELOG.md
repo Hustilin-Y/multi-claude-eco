@@ -2,6 +2,10 @@
 
 What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main` plus the topic branches merged into it. Newest first.
 
+## 2026-12-15
+
+- **Development rules for this fork** (`own/dev-rules`): `docs/development.md` holds the branch model, tests, what needs the owner's OK and the several-sessions rules for development sessions, kept out of the root `CLAUDE.md` (the front-desk prompt). Documentation only: no restart.
+
 ## 2026-12-14
 
 - **Claude Code's "resume from summary or in full?" question is answered by the router** (`fix/resume-session-prompt`). Woken for a message after 30 idle minutes, an assistant whose conversation was old and large (1h 29m, 336.5k tokens) came up behind Claude Code 2.1.346's question "Resume from summary (instant, recommended) / Resume full session as-is / Don't ask again". The message box never showed, so the message waited, and the person only heard that something on the screen was in the way. The worker now answers it while the assistant wakes and while work waits in its queue (after an update restart or a crash too), with `"resume_old_session"` from `config.json`: `"summary"` (the default) or `"full"`, and logs the question and the answer. Router restart only, and the setting is read at each answer.
