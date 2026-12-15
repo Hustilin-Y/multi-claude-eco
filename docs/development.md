@@ -15,6 +15,15 @@ This is `Hustilin-Y/multi-claude-eco`, a fork of [korsicheg/multiclaude](https:/
 
 `./check` before every commit: the Python tests, the relay's Node tests, ruff and shellcheck (see `ARCHITECTURE.md`, "Code layout and tests"). The tests are Linux-only (their fixtures use `os.sysconf`): on the owner's Windows PC run them in WSL (`wsl -d Ubuntu-24.04`).
 
+## Deploy
+
+Workshop's `~/assistant` is deployed by the owner's `workshop-ops` (private repo, `python workshop_deploy.py deploy multiclaude` on the PC), the one rule for everything on that server:
+
+- Only a commit on a GitHub branch of this fork is deployed: the server fetches `fork` itself. Merge into `live` and push it first. Never deploy a commit that exists only on the PC.
+- The server records repo, branch and commit (`/srv/deploy/state/multiclaude.json`), restarts the router and runs a smoke check (`assistant health` hears Telegram). It refuses while an assistant is awake.
+- An urgent fix may go out from its pushed `fix/*` or `own/*` branch before it is merged into `live` (`--urgent`, recorded as such). Once it is merged, deploy `live` again; the daily health check reminds the owner.
+- `plan` shows what a deploy would do; `rollback` deploys the previous recorded commit. Each deploy needs the owner's OK.
+
 ## What needs the owner's OK
 
 A worker session commits and pushes its own `up/*` or `own/*` branch to the fork without asking. Everything else needs the owner's OK in the current session (the lead may relay it, quoting the owner's words):
