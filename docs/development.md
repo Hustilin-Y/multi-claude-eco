@@ -36,6 +36,6 @@ The owner's other repos share one "Working with several sessions" section (canon
 - After each upstream merge, rebase the open `up/*` and `own/*` branches on upstream `main`.
 - Large files: when a change touches part of a file of several thousand lines, first move that part into its own module, then change it. In upstream files split only in an `up/*` PR: a split on the fork alone makes every upstream merge conflict.
 - Checks: whatever a test can check goes into tests (`./check`). The owner's check list for a change has 3 to 5 points at most, only what can be seen only on the phone or in Telegram.
-- Before a deploy of a bigger `live` update: one fresh-context agent reviews the seams and the changed areas. Refresh the project map (<PROJECT-MAP-PATH>).
+- Before a deploy of a bigger `live` update: one fresh-context agent reviews the seams and the changed areas. Refresh the project map: workshop-backup `map/README.md` says how.
 - Branch context and handoff notes go into the PR description, not into a shared file.
 - Not used here: nightly CI, a staging environment, required GitHub reviews.
