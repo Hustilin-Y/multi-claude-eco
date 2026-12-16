@@ -269,8 +269,9 @@ def keep(chat, msg_id, service, text, rows, once, expires, media, answer=None, g
         store.live_remove(chat, msg_id)
 
 
-# Telegram's answers to an edit that mean there's nothing left to take off.
-GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified", re.I)
+# Telegram's answers to an edit that mean there's nothing left to take off, or nobody left to see it.
+GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified"
+                     r"|bot was blocked by the user|user is deactivated|chat not found|bot was kicked", re.I)
 
 
 def call_until_gone(method, **params):
@@ -356,15 +357,22 @@ def send_once(service, request, now):
     except Exception as e:
         log(f"service {service}: can't keep message {msg_id}: {e!r}")
         if rows:
-            raise Refused(500, "not_kept", f"message {msg_id} went out without its buttons") from None
-    if dedupe:  # before the buttons: a send tried again after they failed must not go out twice
-        try:
-            kept_for.dedupe_put(dedupe, msg_id, now)
-        except Exception as e:
-            log(f"service {service}: can't keep the dedupe key of message {msg_id}: {e!r}")
+            keep_dedupe(kept_for, dedupe, msg_id, now)  # it went out: sent again, it would show twice
+            raise Refused(500, "not_kept", f"message {msg_id} went out without its buttons", message_id=msg_id) from None
+    keep_dedupe(kept_for, dedupe, msg_id, now)  # before the buttons: a send tried again after they failed goes out once
     if rows:
         put_buttons_on(chat, msg_id, rows)
     return {"message_id": msg_id}
+
+
+def keep_dedupe(kept_for, dedupe, msg_id, now):
+    """Keep the message a dedupe key stands for; a failure is logged, never the send's."""
+    if not dedupe:
+        return
+    try:
+        kept_for.dedupe_put(dedupe, msg_id, now)
+    except Exception as e:
+        log(f"service {kept_for.name}: can't keep the dedupe key of message {msg_id}: {e!r}")
 
 
 def put_buttons_on(chat, msg_id, rows):
