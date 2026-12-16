@@ -32,6 +32,18 @@ def test_init_data_not_signed_by_telegram_for_this_bot_names_no_one(r, panel, in
     assert r.panel_module.signed_sender(init_data, TOKEN, time.time()) is None
 
 
+def test_init_data_the_relay_signed_for_a_persons_own_page_names_no_one(r, panel):
+    """The relay signs a tab's page init data of its own with the bot's key, naming the page: it tells
+    that page who opened it, and opens nothing here."""
+    page_data = signed(ALICE_CHAT, page="https://home.example/")
+    assert r.panel_module.signed_sender(page_data, TOKEN, time.time()) is None
+
+    panel.handle({"init_data": page_data, "id": "x", "action": "setting",
+                  "args": {"field": "timezone", "value": "Asia/Tokyo"}})
+    assert read_json(r.paths.USERS)["alice"].get("timezone") is None
+    assert r.pushed == []
+
+
 def test_a_request_nobody_here_signed_changes_nothing(r, panel):
     panel.handle({"init_data": signed(ALICE_CHAT, token="999:another-bot"), "id": "x", "action": "setting",
                   "args": {"field": "timezone", "value": "Asia/Tokyo"}})

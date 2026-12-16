@@ -5,17 +5,20 @@ import { createHmac } from "node:crypto";
 import { test } from "node:test";
 
 import relay from "../src/index.js";
-import { tapEnvelope, webAppUser } from "../src/panel.js";
+import { postedText, tapEnvelope, webAppUser } from "../src/panel.js";
 import { fakeSocket, namespaceOf, newRelay } from "./fakes.js";
 
 const BOT_TOKEN = "123:bot-token";
 const WEBAPP_KEY = createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest("hex");
 const NOW = 1_791_530_000_000;
 const ALICE = 100;
+const BOB = 101;
+const HOME = "https://home.example/?from=panel&lang=en";
+const BOBS = "https://bob.example/";
 
-function signed({ id = ALICE, token = BOT_TOKEN, authDate = NOW / 1000 } = {}) {
+function signed({ id = ALICE, token = BOT_TOKEN, authDate = NOW / 1000, name = "Alice", extra = {} } = {}) {
   const fields = { auth_date: String(authDate), query_id: "AAH", signature: "sig",
-    user: JSON.stringify({ id, first_name: "Alice" }) };
+    user: JSON.stringify({ id, first_name: name }), ...extra };
   const checked = Object.keys(fields).sort().map((key) => `${key}=${fields[key]}`).join("\n");
   const secret = createHmac("sha256", "WebAppData").update(token).digest();
   return new URLSearchParams({ ...fields, hash: createHmac("sha256", secret).update(checked).digest("hex") }).toString();
@@ -116,4 +119,97 @@ test("an unsigned page gets nothing and queues nothing", async (t) => {
   assert.equal((await relay.fetch(fromPage("/app/state", forged), env)).status, 401);
   assert.equal((await relay.fetch(fromPage("/app/action", forged, { id: "t1", action: "refresh" }), env)).status, 401);
   assert.deepEqual(vm.sent, []);
+});
+
+test("a read whose body isn't an object, or is over 4 KB, is a plain read", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
+  for (const body of [null, "x".repeat(5000)]) {
+    const reply = await relay.fetch(fromPage("/app/state", signed(), body), panelEnv());
+    assert.deepEqual(await reply.json(), { snapshot: null, version: 0 });
+  }
+});
+
+test("a tap over 4 KB is turned away and queues nothing", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
+  const vm = fakeSocket();
+  const tap = { id: "t1", action: "refresh", args: { pad: "x".repeat(5000) } };
+  assert.equal((await relay.fetch(fromPage("/app/action", signed(), tap), panelEnv(newRelay([vm])))).status, 400);
+  assert.deepEqual(vm.sent, []);
+});
+
+test("what a page posts is read up to a number of bytes, and no further", async () => {
+  const posted = (body) => new Request("https://relay.test/app/state", { method: "POST", body });
+  assert.equal(await postedText(posted("ab"), 2), "ab");
+  assert.equal(await postedText(posted("éé"), 3), null);
+  assert.equal(await postedText(posted("x".repeat(100_000)), 4096), null);
+  assert.equal(await postedText(new Request("https://relay.test/app/state"), 10), "");
+});
+
+// --- the pages of a person's own tabs (panel_tabs) ---
+
+/* Alice's snapshot lists HOME as a tab, Bob's BOBS. */
+async function tabsEnv(t) {
+  t.mock.method(Date, "now", () => NOW);
+  const vm = fakeSocket();
+  const env = panelEnv(newRelay([vm]));
+  for (const [user, url] of [[ALICE, HOME], [BOB, BOBS]]) {
+    await relay.fetch(new Request(`https://relay.test/panel/${user}`, { method: "PUT",
+      body: JSON.stringify({ tabs: [{ title: "Home", url }] }), headers: { authorization: "Bearer vm-token" } }), env);
+  }
+  return { env, vm };
+}
+
+function askPageData(env, url, initData = signed()) {
+  return relay.fetch(fromPage("/app/page-token", initData, { url }), env);
+}
+
+/* The fields of init data as a page checks it, with none of the relay's code: the query split and each
+ * part decoded, the hash compared as Telegram makes it; null when it doesn't hold. */
+function checkedAsAPage(data, token = BOT_TOKEN) {
+  const { hash, ...fields } = Object.fromEntries(data.split("&").map((pair) => {
+    const at = pair.indexOf("=");
+    return [decodeURIComponent(pair.slice(0, at)), decodeURIComponent(pair.slice(at + 1))];
+  }));
+  const checked = Object.keys(fields).sort().map((key) => `${key}=${fields[key]}`).join("\n");
+  const secret = createHmac("sha256", "WebAppData").update(token).digest();
+  return hash === createHmac("sha256", secret).update(checked).digest("hex") ? fields : null;
+}
+
+test("a person's own tab gets their init data signed anew for it, which the page checks as Telegram's", async (t) => {
+  const { env } = await tabsEnv(t);
+  const reply = await askPageData(env, HOME, signed({ authDate: NOW / 1000 - 3 * 3600, name: "Ada + Lovelace Ω" }));
+
+  assert.equal(reply.status, 200);
+  const { data } = await reply.json();
+  const fields = checkedAsAPage(data);
+  assert.deepEqual(fields, { auth_date: String(NOW / 1000), page: HOME,
+    user: JSON.stringify({ id: ALICE, first_name: "Ada + Lovelace Ω" }) });
+  const { hash, ...read } = Object.fromEntries(new URLSearchParams(data));
+  assert.deepEqual(read, fields);
+});
+
+test("an address that isn't one of the asker's own tabs gets nothing", async (t) => {
+  const { env } = await tabsEnv(t);
+  for (const url of [BOBS, "https://elsewhere.example/", `${HOME}#x`, undefined]) {
+    assert.equal((await askPageData(env, url)).status, 403, String(url));
+  }
+  assert.equal((await askPageData(env, HOME, signed({ id: 102 }))).status, 403);
+});
+
+test("a page asking unsigned, or with init data over a day old, gets nothing", async (t) => {
+  const { env } = await tabsEnv(t);
+  for (const initData of [signed({ token: "999:another-bot" }), signed({ authDate: NOW / 1000 - 25 * 3600 }), ""]) {
+    assert.equal((await askPageData(env, HOME, initData)).status, 401);
+  }
+});
+
+test("init data signed for a page opens nothing here, not even another page's", async (t) => {
+  const { env, vm } = await tabsEnv(t);
+  const { data } = await (await askPageData(env, HOME)).json();
+
+  assert.equal((await relay.fetch(fromPage("/app/state", data), env)).status, 401);
+  assert.equal((await relay.fetch(fromPage("/app/action", data, { id: "t1", action: "refresh" }), env)).status, 401);
+  assert.equal((await askPageData(env, HOME, data)).status, 401);
+  assert.deepEqual(vm.sent, []);
+  assert.equal(await webAppUser(signed({ extra: { page: HOME } }), WEBAPP_KEY, NOW), null);
 });

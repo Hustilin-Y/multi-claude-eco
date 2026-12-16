@@ -770,7 +770,7 @@ def test_addon_list_shows_each_add_in_off_with_what_it_does(home):
     out = home.run("addon", "list").stdout.splitlines()
 
     assert [line.split()[:2] for line in out] == [[name, "off"] for name in sorted(
-        ["backup", "chat-tidy", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri",
+        ["backup", "chat", "chat-tidy", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri",
          "skill-notes", "slack", "stickers", "voice-notes"])]
     assert out[-1].endswith("off  Telegram voice notes are transcribed on the machine before the person's assistant gets them, "
                             "and so are voice clips recorded in Slack while the slack add-in is on too.")
@@ -864,6 +864,44 @@ def test_help_lists_the_add_ins_commands(home):
 def test_relay_deploy_needs_the_cloudflare_token_first(home):
     r = home.run("relay", "deploy")
     assert r.returncode != 0 and "cloudflare.json" in r.stderr
+
+
+FAKE_CURL = """#!/bin/sh
+echo '{"result": {"subdomain": "ada"}}'
+"""
+FAKE_NPX = """#!/bin/sh
+# wrangler: on deploy, list what public/ would upload; a secret is read from stdin
+case "$*" in
+  *" deploy"*) (cd public && find . -type f | sort) > "$FAKE_CLAUDE_DIR/uploaded" ;;
+  *) cat >/dev/null ;;
+esac
+"""
+
+
+def test_relay_deploy_uploads_the_page_files_of_the_add_ins_that_are_on(home):
+    """An add-in's relay-public/ goes up with the page; one turned off leaves nothing there."""
+    shutil.copytree(BIN.parent / "relay" / "public", home.root / "relay" / "public",
+                    ignore=shutil.ignore_patterns("addons"))
+    shutil.copy(BIN.parent / "relay" / "wrangler.toml", home.root / "relay" / "wrangler.toml")
+    for program, script in (("curl", FAKE_CURL), ("npx", FAKE_NPX)):
+        (home.fake.bin / program).write_text(script)
+        (home.fake.bin / program).chmod(0o755)
+    (home.root / "state").mkdir()
+    (home.root / "state" / "cloudflare.json").write_text(json.dumps({"api_token": "t", "account_id": "a"}))
+    tab = home.root / "addons" / "chat" / "relay-public"
+    tab.mkdir()
+    (tab / "tab.js").write_text("export function mount() {}\n")
+    stale = home.root / "relay" / "public" / "app" / "addons" / "siri"
+    stale.mkdir(parents=True)
+    (stale / "old.js").write_text("")
+    (home.root / "config.json").write_text(json.dumps({"addons": ["chat"]}))
+
+    r = home.run("relay", "deploy")
+
+    assert r.returncode == 0, r.stderr
+    uploaded = (home.fake.home / "uploaded").read_text().splitlines()
+    assert "./app/addons/chat/tab.js" in uploaded and "./app/chat.js" in uploaded
+    assert not any("siri" in path for path in uploaded)
 
 
 # --- the backup add-in ---------------------------------------------------------------------------
@@ -1021,3 +1059,84 @@ def test_code_mode_is_on_only_for_a_person_whose_entry_asks_for_it(tmp_path):
     assert on["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] == "1"
     assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in off
     assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in unset and unset["TG_CHAT_ID"] == ALICE_CHAT
+
+
+FAKE_NPX_R2 = """#!/bin/sh
+# wrangler with an R2 account (without one while no-r2 exists): every call logged; "r2 bucket list" lists
+# what "r2 bucket create" made, "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the
+# config it was given
+echo "$*" >> "$FAKE_CLAUDE_DIR/npx.log"
+case "$*" in
+  *" r2 "*) if [ -f "$FAKE_CLAUDE_DIR/no-r2" ]; then echo "Please enable R2 through the Cloudflare Dashboard. [code: 10042]" >&2; exit 1; fi ;;
+esac
+case "$*" in
+  *"r2 bucket list"*) cat "$FAKE_CLAUDE_DIR/buckets" 2>/dev/null ;;
+  *"r2 bucket create "*) echo "name:           ${*##* }" >> "$FAKE_CLAUDE_DIR/buckets" ;;
+  *"lifecycle list"*) cat "$FAKE_CLAUDE_DIR/rules" 2>/dev/null ;;
+  *"lifecycle add"*) echo "Rule ID: expire-1d" >> "$FAKE_CLAUDE_DIR/rules" ;;
+  *" deploy"*)
+    config=""; prev=""
+    for word in "$@"; do [ "$prev" = "--config" ] && config=$word; prev=$word; done
+    cp "${config:-wrangler.toml}" "$FAKE_CLAUDE_DIR/deployed.toml" ;;
+  *) cat >/dev/null ;;
+esac
+"""
+
+
+def _r2_home(home, addons):
+    shutil.copytree(BIN.parent / "relay" / "public", home.root / "relay" / "public",
+                    ignore=shutil.ignore_patterns("addons"))
+    shutil.copy(BIN.parent / "relay" / "wrangler.toml", home.root / "relay" / "wrangler.toml")
+    for program, script in (("curl", FAKE_CURL), ("npx", FAKE_NPX_R2)):
+        (home.fake.bin / program).write_text(script)
+        (home.fake.bin / program).chmod(0o755)
+    (home.root / "state").mkdir()
+    (home.root / "state" / "cloudflare.json").write_text(json.dumps({"api_token": "t", "account_id": "a"}))
+    (home.root / "config.json").write_text(json.dumps({"addons": addons}))
+
+
+def _npx_calls(home):
+    log = home.fake.home / "npx.log"
+    return [line.split("wrangler@", 1)[-1].split(" ", 1)[-1] for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_relay_deploy_makes_the_file_bucket_first_and_only_once(home):
+    """The chat add-in's relay-predeploy hook: the bucket the Worker binds exists before the upload,
+    with its one-day rule, and a second deploy makes and adds nothing new."""
+    _r2_home(home, ["chat"])
+
+    assert home.run("relay", "deploy").returncode == 0
+    assert home.run("relay", "deploy").returncode == 0
+
+    calls = _npx_calls(home)
+    assert [c for c in calls if c.startswith("r2 bucket create")] == ["r2 bucket create addon-files"]
+    assert len([c for c in calls if "lifecycle add" in c]) == 1
+    first_deploy = next(i for i, c in enumerate(calls) if c.startswith("deploy"))
+    assert calls.index("r2 bucket create addon-files") < first_deploy
+    deployed = (home.fake.home / "deployed.toml").read_text()
+    assert deployed.count("[[r2_buckets]]") == 1
+    assert 'binding = "ADDON_FILES"' in deployed and 'bucket_name = "addon-files"' in deployed
+
+
+def test_relay_deploy_without_r2_goes_up_without_the_file_bucket_and_says_so_once(home):
+    """R2 needs a payment method even on Cloudflare's free plan: without it the chat's relay deploys all
+    the same, binding no bucket, and the owner hears what the files need."""
+    _r2_home(home, ["chat"])
+    (home.fake.home / "no-r2").touch()
+
+    r = home.run("relay", "deploy")
+
+    assert r.returncode == 0, r.stderr
+    assert any(c.startswith("deploy") for c in _npx_calls(home))
+    assert "r2_buckets" not in (home.fake.home / "deployed.toml").read_text()
+    assert (r.stdout + r.stderr).count("Chat: this Cloudflare account has no R2") == 1
+
+
+def test_relay_deploy_without_the_chat_binds_no_bucket(home):
+    """The file bucket is the chat add-in's: with it off, the Worker deploys without R2 and nothing is made."""
+    _r2_home(home, [])
+
+    assert home.run("relay", "deploy").returncode == 0
+
+    assert not any(c.startswith("r2 ") for c in _npx_calls(home))
+    assert "r2_buckets" not in (home.fake.home / "deployed.toml").read_text()

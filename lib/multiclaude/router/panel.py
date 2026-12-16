@@ -51,9 +51,12 @@ class Refused(Exception):
 
 def signed_sender(init_data, token, now):
     """The Telegram id of whoever opened the panel, from its init data, when Telegram signed that
-    with the bot's token less than SIGNED_FOR ago; None otherwise."""
+    with the bot's token less than SIGNED_FOR ago; None otherwise, and for the init data the relay
+    signs for one of the person's own pages (a "page" field), which only tells that page who they are."""
     fields = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
     given = fields.pop("hash", "")
+    if "page" in fields:
+        return None
     checked = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     if not token or not hmac.compare_digest(given, hmac.new(secret, checked.encode(), hashlib.sha256).hexdigest()):
@@ -72,10 +75,13 @@ def address():
 
 
 def set_menu_button():
-    """Have the button by every private chat's message box open the panel."""
+    """Have the button by every private chat's message box open the panel, or what an add-in that's
+    on opens there instead (menu_button)."""
     url = address()
     if url:
-        telegram.api("setChatMenuButton", menu_button={"type": "web_app", "text": MENU_BUTTON, "web_app": {"url": url}})
+        button = addons.through("menu_button", {"text": MENU_BUTTON, "url": url})
+        telegram.api("setChatMenuButton", menu_button={"type": "web_app", "text": button["text"],
+                                                       "web_app": {"url": button["url"]}})
 
 
 # --- what a setting may be set to: the value to save, or ValueError saying why not ---

@@ -7,6 +7,7 @@ next connection. What goes back (a panel snapshot, an add-in's answer) is a PUT.
 state/relay.json, readable by the owner only, holds {"relay_url": "wss://…/queue", "relay_token"};
 `assistant relay deploy` writes it."""
 import json
+import os
 import queue
 import socket
 import threading
@@ -49,6 +50,16 @@ def put(url, token, body):
     request = urllib.request.Request(url, data=body, method="PUT", headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "multiclaude-router"})
     urllib.request.urlopen(request, timeout=PUT_TIMEOUT).close()
+
+
+def put_file(url, token, path, content_type):
+    """PUT the file at path to the relay as the body, streamed with its length, never read whole.
+    OSError when it can't, urllib's HTTPError when the relay refuses it."""
+    with open(path, "rb") as body:
+        request = urllib.request.Request(url, data=body, method="PUT", headers={
+            "Authorization": f"Bearer {token}", "Content-Type": content_type,
+            "Content-Length": str(os.fstat(body.fileno()).st_size), "User-Agent": "multiclaude-router"})
+        urllib.request.urlopen(request, timeout=PUT_TIMEOUT).close()
 
 
 def answer(path, body):

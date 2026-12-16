@@ -1,0 +1,1 @@
+Next: run `assistant relay deploy`, so the relay starts or stops serving the chat and the tabs other add-ins bring. The chat screen itself is off unless config.json has "chat": {"screen": true}; with it, `assistant restart` makes the menu button say Chat (or Panel again).
