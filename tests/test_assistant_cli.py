@@ -1062,9 +1062,13 @@ def test_code_mode_is_on_only_for_a_person_whose_entry_asks_for_it(tmp_path):
 
 
 FAKE_NPX_R2 = """#!/bin/sh
-# wrangler with an R2 account: every call logged; "r2 bucket list" lists what "r2 bucket create" made,
-# "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the config it was given
+# wrangler with an R2 account (without one while no-r2 exists): every call logged; "r2 bucket list" lists
+# what "r2 bucket create" made, "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the
+# config it was given
 echo "$*" >> "$FAKE_CLAUDE_DIR/npx.log"
+case "$*" in
+  *" r2 "*) if [ -f "$FAKE_CLAUDE_DIR/no-r2" ]; then echo "Please enable R2 through the Cloudflare Dashboard. [code: 10042]" >&2; exit 1; fi ;;
+esac
 case "$*" in
   *"r2 bucket list"*) cat "$FAKE_CLAUDE_DIR/buckets" 2>/dev/null ;;
   *"r2 bucket create "*) echo "name:           ${*##* }" >> "$FAKE_CLAUDE_DIR/buckets" ;;
@@ -1110,7 +1114,22 @@ def test_relay_deploy_makes_the_file_bucket_first_and_only_once(home):
     first_deploy = next(i for i, c in enumerate(calls) if c.startswith("deploy"))
     assert calls.index("r2 bucket create addon-files") < first_deploy
     deployed = (home.fake.home / "deployed.toml").read_text()
+    assert deployed.count("[[r2_buckets]]") == 1
     assert 'binding = "ADDON_FILES"' in deployed and 'bucket_name = "addon-files"' in deployed
+
+
+def test_relay_deploy_without_r2_goes_up_without_the_file_bucket_and_says_so_once(home):
+    """R2 needs a payment method even on Cloudflare's free plan: without it the chat's relay deploys all
+    the same, binding no bucket, and the owner hears what the files need."""
+    _r2_home(home, ["chat"])
+    (home.fake.home / "no-r2").touch()
+
+    r = home.run("relay", "deploy")
+
+    assert r.returncode == 0, r.stderr
+    assert any(c.startswith("deploy") for c in _npx_calls(home))
+    assert "r2_buckets" not in (home.fake.home / "deployed.toml").read_text()
+    assert (r.stdout + r.stderr).count("Chat: this Cloudflare account has no R2") == 1
 
 
 def test_relay_deploy_without_the_chat_binds_no_bucket(home):

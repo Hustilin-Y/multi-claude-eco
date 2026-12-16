@@ -3,6 +3,7 @@ from the Mini App, the feed built from the transcript and the outbox, secrets ke
 memory it may use, and nothing of it while the add-in is off."""
 import json
 import os
+import threading
 import time
 import tracemalloc
 from datetime import datetime, timezone
@@ -14,6 +15,8 @@ from conftest import ALICE_CHAT, BOB_CHAT, RELAY, TOKEN, append, channel, read_j
 
 CID = "0b9f3c2e-5d4a-4c1b-9e8f-7a6b5c4d3e2f"
 OTHER_CID = "1c0a4d3f-6e5b-4d2c-8f9a-8b7c6d5e4f30"
+THIRD_CID = "2d1b5e40-7f6c-4e3d-9a0b-9c8d7e6f5a41"
+FOURTH_CID = "3e2c6f51-8a7d-4f4e-8b1c-ad9e8f7a6b52"
 
 
 # --- the router's side ---------------------------------------------------------------------------
@@ -144,6 +147,19 @@ def test_a_message_that_waited_at_the_relay_while_the_machine_was_offline_still_
     desk.relay_inbound(message("too old", client_id=OTHER_CID, signed_at=now - 25 * 3600, queued_at=now - 25 * 3600))
 
     assert [w.body for w in delivered(desk.users["alice"])] == ["sent while offline"]
+
+
+@pytest.mark.parametrize("page", ["https://pages.test/home", ""])
+def test_init_data_the_relay_signed_for_a_page_is_no_message(r, desk, chat, monkeypatch, page):
+    """A person's own tab page gets their init data with page=<its address>: it vouches for them there
+    alone. The chat refuses it itself, whatever the panel's check says."""
+    from multiclaude.router import panel
+    monkeypatch.setattr(panel, "signed_sender", lambda init_data, token, now: ALICE_CHAT)
+    envelope = message()
+    envelope["payload"]["init_data"] = signed(ALICE_CHAT, page=page)
+    desk.relay_inbound(envelope)
+
+    assert desk.users["alice"].queue == [] and r.api_calls == []
 
 
 def test_stop_and_new_chat_are_the_bots_commands_and_no_part_of_the_conversation(r, desk, chat):
@@ -309,6 +325,21 @@ def test_writing_a_secrets_file_hides_what_was_written_too(chat):
     assert "plain-value" not in json.dumps([call, step])
 
 
+@pytest.mark.parametrize("token", ["ghp_" + "a1B2" * 9, "gho_" + "c3D4" * 9, "ghu_" + "e5F6" * 9, "ghs_" + "g7H8" * 9,
+                                   "github_pat_11ABCDEFG0" + "x_Y9" * 15, "xoxb-1234567890-0987654321-AbCdEfGhIjKl",
+                                   "xoxp-1234567890-0987654321-AbCdEf", "AKIAIOSFODNN7EXAMPLE", "7123456789:AAF" + "q1W2" * 8])
+def test_a_token_is_masked_with_no_name_before_it(chat, token):
+    """git remote -v, an env dump with odd names, a pasted config."""
+    assert chat.events.mask(f"echo {token}; git clone https://{token}@host/x") == "echo •••; git clone https://•••@host/x"
+
+
+def test_a_bot_token_in_a_bot_api_address_is_masked_and_times_and_hashes_are_not(chat):
+    token = "7123456789:AAF" + "q1W2" * 8
+    assert chat.events.mask(f"curl https://api.telegram.org/bot{token}/getMe") == "curl https://api.telegram.org/bot•••/getMe"
+    plain = "at 12:30:15 commit 3f2a9c1d AKIA ghp_short xoxb-1"
+    assert chat.events.mask(plain) == plain
+
+
 def test_a_subagent_is_one_step_however_much_it_did(r, desk, chat):
     """Its own transcript holds its 30 calls; the session's has the one that ran it."""
     alice = desk.users["alice"]
@@ -442,6 +473,19 @@ def test_a_router_notice_shows_as_a_line_of_its_own_while_the_page_is_open(r, de
     assert [e["text"] for e in shown(chat, "notice")] == ["⚠️ Couldn't switch model: `nope` isn't one"]
 
 
+def test_a_router_notice_is_masked_like_a_step(r, desk, chat):
+    """An approval question quotes the command it asks about, a sign-in notice its link."""
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    router_posts(r, "🔐 Claudique wants to run:\n\n`curl -H 'Authorization: Bearer abc.def-ghi' https://api.test`")
+    router_posts(r, "🔑 Sign in to drive:\nhttps://auth.test/login?token=s3cr3t-value")
+    chat.on_tick(desk, time.time())
+
+    notices = [e["text"] for e in shown(chat, "notice")]
+    assert len(notices) == 2 and all("•••" in text for text in notices)
+    assert "abc.def-ghi" not in "".join(notices) and "s3cr3t" not in "".join(notices)
+
+
 def test_the_relay_hears_who_may_use_the_chat_when_users_json_changes(r, desk, chat):
     """Within a poll of the router's loop: it rereads users.json on every one."""
     chat.on_tick(desk, time.time())
@@ -565,7 +609,7 @@ ALICE = {"ASSISTANT_USER": "alice"}
 @pytest.fixture
 def tg_chat(tg):
     """bin/tg with the chat add-in on."""
-    write_json(tg.root / "config.json", {"addons": ["chat"]})
+    write_json(tg.root / "config.json", {"addons": ["chat"], "chat": {"screen": True}})
     return tg
 
 
@@ -658,6 +702,14 @@ def test_while_the_add_in_is_off_tg_keeps_nothing(tg):
     assert not (tg.root / "state" / "chat").exists()
 
 
+def test_with_the_screen_off_tg_keeps_nothing(tg):
+    """The add-in on only for other add-ins' tabs: nothing of the conversation is kept."""
+    write_json(tg.root / "config.json", {"addons": ["chat"]})
+    tg("send", "hello", env=ALICE)
+
+    assert outbox(tg) == []
+
+
 def test_while_the_add_in_is_off_the_router_takes_no_chat_envelopes(r, desk, addons_on):
     addons_on()
     desk.relay_inbound(message())
@@ -696,16 +748,22 @@ class Ext:
         self.assists, self.assist_answer = [], {"text": "Goal: an English brief."}
         self.tab_actions, self.more_tabs = [], []
         self.tab_answer = {"text": "started"}
+        self.only_for = None  # the people it offers its tabs, models and actions; None: everyone
+
+    def offers(self, user):
+        return self.only_for is None or user.name in self.only_for
 
     def chat_tabs(self, user):
-        return [{"id": "runs", "title": "Runs"}, *self.more_tabs]
+        return [{"id": "runs", "title": "Runs"}, *self.more_tabs] if self.offers(user) else []
 
     def chat_models(self, user):
-        return [{"id": "m1", "label": "Model One", "hint": "free", "group": "Elsewhere", "badge": "free"}]
+        return [{"id": "m1", "label": "Model One", "hint": "free", "group": "Elsewhere", "badge": "free"}] \
+            if self.offers(user) else []
 
     def chat_actions(self, user):
-        return [{"id": "launch", "label": "Launch", "template": "/go {what}",
-                 "form": [{"name": "what", "type": "text"}]}]
+        return [{"id": "launch", "label": "Launch", "template": "/go {what} {note}",
+                 "form": [{"name": "what", "type": "textarea", "assist": {"label": "✨ Improve"}},
+                          {"name": "note", "type": "textarea"}]}] if self.offers(user) else []
 
     def chat_message(self, user, target, text, client_id):
         self.messages.append((user.name, target, text, client_id))
@@ -749,7 +807,7 @@ def test_an_add_ins_tabs_models_and_actions_are_in_the_settings(r, desk, chat, e
     assert settings["tabs"] == [{"id": "ext:runs", "title": "Runs", "addon": "ext", "module": "addons/ext/tab.js"}]
     assert settings["models"] == [{"target": "ext:m1", "label": "Model One", "hint": "free", "group": "Elsewhere",
                                    "badge": "free"}]
-    assert [(a["id"], a["template"]) for a in settings["actions"]] == [("ext:launch", "/go {what}")]
+    assert [(a["id"], a["template"]) for a in settings["actions"]] == [("ext:launch", "/go {what} {note}")]
 
 
 def test_with_the_add_in_off_the_chat_offers_none_of_it(r, desk, chat):
@@ -860,7 +918,7 @@ def test_an_add_in_that_cant_improve_it_leaves_the_text_and_says_why(r, desk, ch
     open_page(desk, chat)
     ext.assist_answer = {"error": "the gateway timed out"}
     desk.relay_inbound(assist())
-    chat._assisting.add("alice")
+    chat._assisting.take("alice")
     desk.relay_inbound(assist(client_id=OTHER_CID))
     chat.on_tick(desk, time.time())
 
@@ -899,6 +957,33 @@ def test_a_request_message_or_stop_reaches_only_the_add_in_it_names(r, desk, cha
         CID: "started", OTHER_CID: "Goal: an English brief."}
 
 
+def test_an_add_in_hears_only_from_those_it_offers_its_tabs_models_and_actions(r, desk, chat, ext, capsys):
+    """Bob names the tab, action and model ext offers Alice alone: none of it reaches ext; Alice's does."""
+    ext.only_for = {"alice"}
+    for chat_id in (BOB_CHAT, ALICE_CHAT):
+        desk.relay_inbound(message("go", chat=chat_id, kind="tab_action", action="ext:review", values={}))
+        desk.relay_inbound(assist(chat=chat_id, client_id=OTHER_CID))
+        desk.relay_inbound(message("hi", chat=chat_id, client_id=THIRD_CID, target="ext:m1"))
+        desk.relay_inbound(message("/stop", chat=chat_id, client_id=FOURTH_CID, target="ext:m1"))
+
+    assert [who for who, _, _ in ext.tab_actions] == ["alice"] and [a[0] for a in ext.assists] == ["alice"]
+    assert [m[0] for m in ext.messages] == ["alice"] and ext.stops == [("alice", "ext:m1")]
+    assert capsys.readouterr().err.count("isn't offered to them; dropped") == 4
+    assert desk.users["bob"].queue == []
+
+
+def test_a_field_without_the_assist_button_or_a_model_not_listed_reaches_no_add_in(r, desk, chat, ext):
+    session_transcript(r, desk.users["alice"])
+    open_page(desk, chat)
+    desk.relay_inbound(message("x", kind="assist", action="ext:launch", field="note", values={"note": "x"}))
+    desk.relay_inbound(message("hi", client_id=OTHER_CID, target="ext:m9"))
+    chat.on_tick(desk, time.time())
+
+    assert ext.assists == [] and ext.messages == []
+    assert [x["error"] for x in shown(chat, "assist_result")] == ["that add-in can't do it now"]
+    assert [e["text"] for e in shown(chat, "notice")] == ["That model isn't available now."]
+
+
 def test_without_an_add_in_that_assists_there_is_no_button_and_a_request_goes_nowhere(r, desk, chat):
     session_transcript(r, desk.users["alice"])
     open_page(desk, chat)
@@ -929,7 +1014,8 @@ def test_a_tab_names_its_own_module_and_its_requests_reach_its_add_in(r, desk, c
 
 def park_runs(chat, monkeypatch, parked):
     """Hold each request's background run in parked, to run by hand; other background work goes at once."""
-    monkeypatch.setattr(chat, "later", lambda fn, *args: parked.append(lambda: fn(*args)) if fn.__name__ == "run" else fn(*args))
+    monkeypatch.setattr(chat, "later", lambda fn, *args: parked.append(lambda: fn(*args)) if fn.__name__ == "run_request"
+                        else fn(*args))
 
 
 def tab_request(client_id=CID):
@@ -964,6 +1050,56 @@ def test_an_answer_waiting_for_the_relay_survives_a_backfill_that_starts_before_
 
     [answer] = shown(chat, "assist_result")
     assert (answer["client_id"], answer["data"]) == (CID, {"a": 1})
+
+
+def test_a_backfill_is_built_without_the_feeds_lock_and_what_came_meanwhile_follows_it(r, desk, chat, ext):
+    """Reading 4 MB and asking other add-ins takes a while: an add-in's event (or a message, a notice)
+    meanwhile doesn't wait for it, and goes on the page after it."""
+    alice = desk.users["alice"]
+    path = session_transcript(r, alice)
+    append(path, called("t1", "Bash", {"command": "ls"}, 1), answered("t1", "a b", 2))
+    waited = []
+
+    def backfill_meanwhile(user):
+        event = {"kind": "model_message", "key": "ext:new", "ts": stamp(0), "target": "ext:m1", "markdown": "meanwhile",
+                 "done": True}
+        added = threading.Thread(target=chat.feed_add, args=(alice, event))
+        added.start()
+        added.join(timeout=2)
+        waited.append(added.is_alive())
+        return []
+
+    ext.chat_backfill = backfill_meanwhile
+    open_page(desk, chat)
+
+    assert waited == [False]
+    (body,) = [b for p, b in chat.puts if p == f"/chat/{ALICE_CHAT}" and b["replace"]]
+    assert [e.get("title") or e.get("markdown") for e in body["events"] if e["kind"] in ("step", "model_message")] == [
+        "Ran `ls`", "meanwhile"]
+
+
+def test_a_clear_while_a_backfill_is_built_leaves_the_old_conversation_off_the_page(r, desk, chat, ext):
+    alice = desk.users["alice"]
+    old = session_transcript(r, alice)
+    append(old, called("t1", "Bash", {"command": "old-step"}, 1), answered("t1", "ok", 2))
+
+    cleared = []
+
+    def clear_meanwhile(user):
+        if not cleared:
+            cleared.append(True)
+            new = session_transcript(r, alice, "new.jsonl")
+            append(new, called("t2", "Bash", {"command": "new-step"}, 3), answered("t2", "ok", 4))
+            chat.after_wipe(alice, None, None)
+        return []
+
+    ext.chat_backfill = clear_meanwhile
+    open_page(desk, chat)
+    append(old, called("t3", "Bash", {"command": "old-again"}, 5))
+    chat.on_tick(desk, time.time())
+
+    assert "old-" not in json.dumps(feed_events(chat))
+    assert [s["title"] for s in shown(chat, "step")] == ["Ran `new-step`"]
 
 
 def test_data_is_kept_when_it_is_falsy_and_dropped_from_an_error(r, desk, chat, ext):
@@ -1018,7 +1154,7 @@ def test_data_that_is_not_json_is_an_error_not_a_crash(r, desk, chat, ext, capsy
     (result,) = shown(chat, "assist_result")
     assert result["error"] == "answer not JSON" and "data" not in result
     assert "ext:review" in capsys.readouterr().err
-    assert chat._tab_actions.get("alice", 0) == 0
+    assert chat._tab_actions.running.get("alice", 0) == 0
 
 
 @pytest.mark.parametrize("data", [float("nan"), {"a": [1, float("inf")]}, {"a": -float("inf")}])
@@ -1045,7 +1181,7 @@ def test_data_nested_too_deep_is_an_error_not_silence(r, desk, chat, ext):
     chat.on_tick(desk, time.time())
 
     (result,) = shown(chat, "assist_result")
-    assert result["error"] == "answer not JSON" and chat._tab_actions.get("alice", 0) == 0
+    assert result["error"] == "answer not JSON" and chat._tab_actions.running.get("alice", 0) == 0
 
 
 def test_four_tab_requests_run_at_once_a_fifth_is_refused_and_each_finish_frees_a_place(r, desk, chat, ext, monkeypatch):
@@ -1067,7 +1203,7 @@ def test_four_tab_requests_run_at_once_a_fifth_is_refused_and_each_finish_frees_
     assert len(parked) == 4 and len(shown(chat, "assist_result")) == 2
     for run in list(parked):
         run()
-    assert chat._tab_actions.get("alice", 0) == 0
+    assert chat._tab_actions.running.get("alice", 0) == 0
 
 
 def test_a_failing_add_in_frees_its_place(r, desk, chat, ext):
@@ -1079,7 +1215,7 @@ def test_a_failing_add_in_frees_its_place(r, desk, chat, ext):
     chat.on_tick(desk, time.time())
 
     assert [x["error"] for x in shown(chat, "assist_result")] == ["that add-in can't do it now"] * 6
-    assert chat._tab_actions.get("alice", 0) == 0
+    assert chat._tab_actions.running.get("alice", 0) == 0
 
 
 def test_a_tab_request_does_not_block_an_assist_and_assist_stays_one_at_a_time(r, desk, chat, ext, monkeypatch):

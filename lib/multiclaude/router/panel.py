@@ -51,9 +51,12 @@ class Refused(Exception):
 
 def signed_sender(init_data, token, now):
     """The Telegram id of whoever opened the panel, from its init data, when Telegram signed that
-    with the bot's token less than SIGNED_FOR ago; None otherwise."""
+    with the bot's token less than SIGNED_FOR ago; None otherwise, and for the init data the relay
+    signs for one of the person's own pages (a "page" field), which only tells that page who they are."""
     fields = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
     given = fields.pop("hash", "")
+    if "page" in fields:
+        return None
     checked = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     if not token or not hmac.compare_digest(given, hmac.new(secret, checked.encode(), hashlib.sha256).hexdigest()):

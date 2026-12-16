@@ -8,7 +8,7 @@
 import { duration, limitDetail, moment, outcomeOf, runFacts, size, tallyText } from "./format.js";
 import { LANGUAGES, fromTelegram, has, lang, locale, setLang, t } from "./i18n.js";
 import { heightOf, peak, sparklinePath, stepAt, stepEnd } from "./sparkline.js";
-import { pageAddress, SETTINGS, shownTab } from "./tabs.js";
+import { CHAT, keptTab, openedOnChat, pageAddress, pageToken, SETTINGS, tabBar } from "./tabs.js";
 
 const tg = window.Telegram?.WebApp;
 
@@ -40,7 +40,9 @@ const switching = {};        // "model" | "effort" -> {target, since}: asked for
 const turning = {};          // "plugin:<id>" | "skill:<name>" -> {on, since}: asked for, not in the snapshot yet
 const opened = new Set();    // the plugins, skills and job runs shown opened, kept as the list is drawn again
 let extensionsTab = "plugins";
-let chosenTab = storedChoice(TAB_KEY);
+const bar = tabBar(drawBar, openedOnChat(location.search) ? CHAT : storedChoice(TAB_KEY) ?? SETTINGS);
+let openPage = null;         // the page tab shown, {url}: a new one each time it opens
+let chatLoading = null;
 let olderRunsShown = false;
 let followUntil = 0;         // keep reading changes until then
 let following = false;
@@ -66,6 +68,9 @@ async function start() {
   }
   document.addEventListener("visibilitychange", () => document.hidden || read().catch(failed));
   offerHomeScreen();
+  bar.onShow(showTab);
+  showTabs();
+  if (openedOnChat(location.search)) loadChat();  // at once, so the chat needn't wait for the snapshot
   try {
     await read();
   } catch (error) {
@@ -217,6 +222,7 @@ function render() {
   chooseLanguage();
   showStatus(statusLine());
   showTabs();
+  if (addonOn("chat")) loadChat();
   section("claude", t("sec.claude"), claudeRows(), switchingNote());
   section("usage", t("sec.usage"), usageRows(), "");
   machineSections();
@@ -231,34 +237,63 @@ function render() {
   else document.getElementById("tidy")?.remove();
 }
 
-/* Settings and the pages their entry adds, as tabs above everything; no tabs while it adds none. */
+/* Settings and the pages their entry adds, in the tab bar; the chat add-in adds its own tabs there. */
 function showTabs() {
-  const tabs = snapshot.tabs ?? [];
-  const shown = shownTab(tabs, chosenTab);
-  const bar = document.getElementById("tabs");
-  bar.hidden = !tabs.length;
-  bar.replaceChildren(segmented([SETTINGS, ...tabs.map((tab) => tab.url)], shown, openTab,
-    (url) => tabs.find((tab) => tab.url === url)?.title ?? t("tabs.settings")));
-  showPage(tabs.find((tab) => tab.url === shown));
+  bar.set({ settings: [{ id: SETTINGS, title: t("tabs.settings") }],
+    pages: pages().map((tab) => ({ id: tab.url, title: tab.title })) });
 }
 
-function openTab(url) {
-  chosenTab = url;
-  keepChoice(TAB_KEY, url);
+function pages() {
+  return snapshot?.tabs ?? [];
+}
+
+/* The bar shows while it has more than Settings. */
+function drawBar(tabs, shown) {
+  const nav = document.getElementById("tabs");
+  nav.hidden = tabs.length < 2;
+  nav.replaceChildren(...tabs.map((tab) => el("button", { type: "button", role: "tab", "aria-selected": String(tab.id === shown),
+    onclick: () => openTab(tab.id) }, tab.title)));
+  nav.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function openTab(id) {
+  keepChoice(TAB_KEY, keptTab(id, pages()));
   tg.HapticFeedback?.selectionChanged();
-  render();
+  bar.choose(id);
+}
+
+/* Settings is the control panel; every other tab fills the screen under the bar. */
+function showTab(id) {
+  document.getElementById("panel").hidden = id !== SETTINGS;
+  document.body.classList.toggle("full-tab", id !== SETTINGS);
+  showPage(pages().find((tab) => tab.url === id));
 }
 
 /* The page of the tab shown, in a frame kept while it stays shown, so a new snapshot doesn't load it
- * again. Settings closes the frame, which stops whatever the page streams, such as cameras. */
+ * again. Leaving it closes the frame, which stops whatever the page streams, such as cameras. */
 function showPage(tab) {
   const holder = document.getElementById("page");
-  document.body.classList.toggle("paged", Boolean(tab));
-  document.getElementById("sections").hidden = Boolean(tab);
   holder.hidden = !tab;
-  if (holder.dataset.url === (tab?.url ?? "")) return;
-  holder.dataset.url = tab?.url ?? "";
-  holder.replaceChildren(...(tab ? [el("iframe", { src: pageAddress(tab.url, tg.initData), title: tab.title })] : []));
+  if (openPage?.url === tab?.url) return;
+  openPage = tab ? { url: tab.url } : null;
+  holder.replaceChildren();
+  if (tab) framePage(tab, openPage);
+}
+
+/* The frame gets the relay's sign-in for this page alone; without one, the page says why it can't open. */
+async function framePage(tab, opening) {
+  const signed = await pageToken(tab.url, tg.initData);
+  if (openPage !== opening) return;  // left, or opened again, meanwhile
+  document.getElementById("page").replaceChildren(signed.data
+    ? el("iframe", { src: pageAddress(tab.url, signed.data), title: tab.title })
+    : el("p", { className: "page-error" }, t(`page.${signed.error}`)));
+}
+
+/* The chat add-in's script, loaded once it's on or the Chat button opened the page: it adds its tabs to the bar. */
+function loadChat() {
+  chatLoading ??= import("./chat.js")
+    .then((chat) => chat.start({ bar, snapshot: () => snapshot }))
+    .catch((error) => toast(t("tab.failed", { error: error.message }), false));
 }
 
 /* Whether the owner has an add-in on: its settings show only then. */

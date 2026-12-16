@@ -612,11 +612,12 @@ cmd_cron() {
 # The relay (relay/): a Cloudflare Worker that serves the control panel's page, holds its taps while
 # the machine is offline, and takes in what the add-ins that are on bring (their routes in
 # relay/src). Deploy it with the token in state/cloudflare.json, set its secrets, have each add-in
-# that is on do its own part (addons/<name>/relay-deploy), and point the router at it
-# (state/relay.json).
+# that is on do its own part before and after the upload (addons/<name>/relay-predeploy and
+# relay-deploy), and point the router at it (state/relay.json).
 WRANGLER=wrangler@4.149.0
 RELAY_WORKER=assistant-relay
 RELAY_SETTINGS="$ROOT/state/relay.json"
+RELAY_DEPLOY_CONFIG="$ROOT/relay/wrangler.deploy.toml"  # wrangler.toml, plus what the add-ins' relay-predeploy bind
 
 cmd_relay() {
   case "${1:-}" in
@@ -642,12 +643,13 @@ relay_deploy() {
   (
     cd "$ROOT/relay" || exit 1
     CLOUDFLARE_API_TOKEN=$(jq -r .api_token "$cf"); export CLOUDFLARE_API_TOKEN
-    export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host
+    export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host RELAY_DEPLOY_CONFIG
     relay_addon_files || exit 1
+    cp wrangler.toml "$RELAY_DEPLOY_CONFIG" || exit 1
     run_addon_hooks relay-predeploy || exit 1  # what the deploy needs in place first (the chat's file bucket)
-    npx --yes "$WRANGLER" deploy --config wrangler.deploy.toml "${vars[@]}" || exit 1
-    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN --config wrangler.deploy.toml || exit 1
-    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY --config wrangler.deploy.toml || exit 1
+    npx --yes "$WRANGLER" deploy --config "$RELAY_DEPLOY_CONFIG" "${vars[@]}" || exit 1
+    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN --config "$RELAY_DEPLOY_CONFIG" || exit 1
+    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY --config "$RELAY_DEPLOY_CONFIG" || exit 1
     run_addon_hooks relay-deploy
   ) || die "deploying the relay failed"
   update_json "$RELAY_SETTINGS" --arg u "wss://$host/queue" '.relay_url = $u'
@@ -662,14 +664,6 @@ relay_deploy() {
 relay_addon_files() {
   local served="$ROOT/relay/public/app/addons" name
   rm -rf "$served"
-  # The Worker's config for this deploy: wrangler.toml plus each add-in's relay-wrangler.toml (a
-  # binding only that add-in needs, such as the chat's file bucket), so an add-in that's off binds nothing.
-  cp "$ROOT/relay/wrangler.toml" "$ROOT/relay/wrangler.deploy.toml" || return 1
-  for name in $(enabled_addons); do
-    [ -f "$ROOT/addons/$name/relay-wrangler.toml" ] || continue
-    printf '\n' >> "$ROOT/relay/wrangler.deploy.toml"
-    cat "$ROOT/addons/$name/relay-wrangler.toml" >> "$ROOT/relay/wrangler.deploy.toml" || return 1
-  done
   for name in $(enabled_addons); do
     [ -d "$ROOT/addons/$name/relay-public" ] || continue
     mkdir -p "$served/$name" && cp -R "$ROOT/addons/$name/relay-public/." "$served/$name/" || return 1
@@ -721,16 +715,17 @@ cmd_addon() {
 # The add-ins config.json turns on, one per line.
 enabled_addons() {
   local dir
-  for dir in "$ROOT"/addons/*/; do
-    dir=${dir%/}
+  for dir in "$ROOT"/addons/*; do
+    [ -d "$dir" ] || continue
     if addon_on "${dir##*/}"; then echo "${dir##*/}"; fi
   done
 }
 
 addon_list() {
   local dir name state
-  for dir in "$ROOT"/addons/*/; do
-    dir=${dir%/} name=${dir##*/} state=off
+  for dir in "$ROOT"/addons/*; do
+    [ -d "$dir" ] || continue
+    name=${dir##*/} state=off
     if addon_on "$name"; then state=on; fi
     printf '%-15s %-4s %s\n' "$name" "$state" "$(readme_summary "$dir/README.md")"
   done

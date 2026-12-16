@@ -1,43 +1,7 @@
-"""Chat (add-in chat): a chat screen in the Mini App, next to the control panel, onto the same
-assistant as the person's Telegram chat. The page (relay/public/app/chat.js) posts messages to the
-relay (relay/src/chat.js), which queues them as "chat" envelopes; the router posts each silently in
-the person's Telegram chat ("💬 …"), so the chat there shows the whole conversation, and types it
-into their assistant under a [Mini App from …] header. The assistant answers with tg, as always:
-tg passes what it sent on (tg_sent) to the outbox here, and the feed (feed.py) shows it on the page
-with the assistant's work steps from its transcript, while the page is open.
-
-Files: state/chat/outbox/<name>.jsonl (what tg sent), state/chat/seen/<name> (the Mini App messages
-taken in the last day, so a retry isn't run twice), state/chat/<name>.seq (files.py, feed.py).
-
-Other add-ins may extend the chat, as add-ins offer hooks to each other (addons/__init__.py). The chat
-asks the add-ins that are on, by these names, and knows each add-in only by the name it's on under:
-- chat_tabs(user) -> [{"id", "title", "module"}]: tabs after Chat and Panel; the page loads the add-in's
-  addons/<name>/<module> (tab.js unless named; from its relay-public/ folder, which `assistant relay
-  deploy` uploads), an ES module exporting mount(root, api). Public: no secrets or addresses in it.
-- chat_tab_action(user, action, values) -> {"text", "data"?} or {"error"}: a request a tab module sends its
-  add-in (api.request), with every check a message gets; run in the background, up to TAB_ACTIONS_MAX at
-  once per person (more are told "too many requests"), its answer back as an "assist_result" event, as
-  chat_assist's. "data" is any JSON value the tab gets as it is (text then defaults to "ok"); the whole
-  event may be REPLY_MAX bytes, over that the answer becomes "answer too large" (data that isn't JSON,
-  "answer not JSON").
-- chat_models(user) -> [{"id", "label", "hint", "group", "badge"}]: more models in the model sheet. Picking
-  one makes "<name>:<id>" the composer's target.
-- chat_actions(user) -> [{"id", "label", "icon", "template", "form": [{"name", "label", "type": "select",
-  "text", "textarea" or "switch", "options", "default", "on", "off"}]}]: forms behind the composer's ⚡
-  chip; the page fills the composer from template ("{field}" for each field) and sends nothing.
-- chat_message(user, target, text, client_id) -> bool: a message the person sent to one of the
-  add-in's targets, after every check a message gets; True once taken. It never reaches the
-  assistant, the transcript or the Telegram chat. "/clear" sent to a target comes here too.
-- chat_stop(user, target): Stop while that target answers.
-- chat_backfill(user) -> [event]: the add-in's own events for a page that opens.
-- chat_assist(user, action, field, values) -> {"text"} or {"error"}: write a form field of one of its
-  actions anew from the form's values (a field with "assist": {"label"} gets a button for it); run in
-  the background, one at a time per person, its answer back as an "assist_result" event.
-is_open(user) says whether the person's page reads the feed now, and feed_add(user, event) puts an
-add-in's event on an open page: "model_message" (key, model,
-markdown, done, meta), "addon_state" (addon, state; the page's tab for that add-in gets it, the
-newest only; at most ADDON_STATE_MAX bytes) or "status" with a target and a text. The hooks run on
-the router's loop (tabs, models and actions every EXTRAS_EVERY), so they keep what's slow to get."""
+"""Chat (add-in chat): a chat screen in the Mini App onto the same assistant as the person's
+Telegram chat, and the hooks through which other add-ins bring it tabs, models and actions.
+addons/chat/README.md describes both, the hooks' contract included; feed.py follows a person's
+conversation onto the relay, events.py builds its events, files.py keeps its files."""
 import json
 import os
 import re
@@ -66,9 +30,8 @@ MODULE_RE = re.compile(r"[\w-]{1,40}\.js")
 REQUEST_HOOKS = {"assist": "chat_assist", "tab_action": "chat_tab_action"}  # message kinds that go to an add-in
 REPLY_MAX = 256 * 1024                     # bytes of an assist_result event's JSON, data and all (the relay's, too)
 TAB_ACTIONS_MAX = 4                        # tab requests of one person running at once
-_assisting = set()                         # people with a field being improved
-_tab_actions = {}                          # name -> tab requests running (under _tab_lock)
-_tab_lock = threading.Lock()
+CANT_NOW = "that add-in can't do it now"
+NOT_JSON, TOO_LARGE = "answer not JSON", "answer too large"
 MEMBERS_EVERY = 10 * 60                    # the members list is put again this often, in case the relay lost it
 MEMBERS_RETRY = 30
 CHAT_COMMAND_RE = re.compile(r"/chat(@\w+)?")
@@ -139,9 +102,10 @@ def on_message(user, msg, now):
 
 
 def tg_sent(sender, chat, record):
-    """What an assistant sent with tg goes to its outbox, for the feed. Not a job's (ASSISTANT_JOB),
-    nor what `assistant notify`, cron or a script sends (no sender): those aren't the conversation."""
-    if not sender or os.environ.get("ASSISTANT_JOB") or not NAME_RE.fullmatch(sender):
+    """What an assistant sent with tg goes to its outbox, for the feed, while the chat screen is on.
+    Not a job's (ASSISTANT_JOB), nor what `assistant notify`, cron or a script sends (no sender):
+    those aren't the conversation."""
+    if not sender or os.environ.get("ASSISTANT_JOB") or not NAME_RE.fullmatch(sender) or not screen():
         return
     try:
         files.append_outbox(sender, {"at": time.time(), "chat": str(chat), **record})
@@ -177,7 +141,7 @@ def before_telegram_send(chat_id, method, params):
         return None
     text = "\n\n".join(plain(block.get("text")) for block in blocks if isinstance(block, dict))
     now = time.time()
-    feed.add({"kind": "notice", "key": f"n:{now:.3f}", "ts": events.iso(now), "text": text[:events.TEXT_MAX]}, now)
+    feed.add({"kind": "notice", "key": f"n:{now:.3f}", "ts": events.iso(now), "text": events.preview(text, events.TEXT_MAX)}, now)
     return None
 
 
@@ -284,10 +248,15 @@ def take_message(desk, payload, now=None):
 
 
 def to_target(user, target, text, client_id, now):
-    """A message to an add-in's target: to that add-in, never to the assistant: no copy in the
-    Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead."""
-    feed, name = feed_of(user), target.split(":", 1)[0]
+    """A message to a target its add-in offers user: to that add-in, never to the assistant: no copy
+    in the Telegram chat, no Inbound, nothing woken. Stop goes to chat_stop instead."""
+    feed = feed_of(user)
     feed.message_came(now, wake=False)
+    if not offers_model(user, target):
+        log(f"{user.name}: chat message {client_id} for {target}, which isn't offered to them; dropped")
+        not_available(feed, client_id, now)
+        return
+    name = target.split(":", 1)[0]
     if text.strip() == "/stop":
         log(f"{user.name}: stop for {target}")
         offer(name, "chat_stop", user, target)
@@ -297,7 +266,11 @@ def to_target(user, target, text, client_id, now):
                   "text": text, "source": "miniapp", "target": target, "state": "delivered"}, now)
     log(f"{user.name}: chat message {client_id} for {target} ({len(text)} characters)")
     if not offer(name, "chat_message", user, target, text, client_id):
-        feed.add({"kind": "notice", "key": f"n:{client_id}", "ts": events.iso(now), "text": NOT_AVAILABLE}, now)
+        not_available(feed, client_id, now)
+
+
+def not_available(feed, client_id, now):
+    feed.add({"kind": "notice", "key": f"n:{client_id}", "ts": events.iso(now), "text": NOT_AVAILABLE}, now)
 
 
 def assist_request(payload):
@@ -310,70 +283,99 @@ def assist_request(payload):
             and all(FIELD_RE.fullmatch(str(k)) and isinstance(v, (str, bool)) for k, v in values.items()))
 
 
+class Limiter:
+    """At most `most` requests of one person running at once; past that, `busy` is their answer."""
+
+    def __init__(self, most, busy):
+        self.most, self.busy = most, busy
+        self.running = {}  # name -> requests running
+        self.lock = threading.Lock()
+
+    def take(self, name):
+        """Count one more request of name's; False when they already run `most`."""
+        with self.lock:
+            if self.running.get(name, 0) >= self.most:
+                return False
+            self.running[name] = self.running.get(name, 0) + 1
+            return True
+
+    def free(self, name):
+        with self.lock:
+            self.running[name] = self.running.get(name, 1) - 1
+
+
+_assisting = Limiter(1, "one at a time: the last one is still being improved")
+_tab_actions = Limiter(TAB_ACTIONS_MAX, "too many requests")
+
+
 def to_assist(user, payload, client_id, now):
-    """A form's request to improve one of its fields: to the add-in that brings the form, in the
-    background, its answer back as an assist_result event. Never to the assistant."""
-    name, action = payload["action"].split(":", 1)
+    """A form's request to improve one of its fields, or a tab's request: to the add-in that offers
+    user that form or tab, in the background, its answer back as an assist_result event. Never to
+    the assistant."""
     feed = feed_of(user)
     feed.message_came(now, wake=False)
 
     def answer(result):
-        result = result if isinstance(result, dict) else {}
-        text = result.get("text")
-        event = {"error": str(result.get("error") or "nothing came back")}
-        has_text = isinstance(text, str) and text.strip()
-        if has_text or "data" in result and not result.get("error"):
-            event = {"text": text if has_text else "ok"}
-            if "data" in result:
-                event["data"] = result["data"]
-        whole = {"kind": "assist_result", "client_id": client_id, "action": payload["action"],
-                 "field": payload.get("field"), **event}
-        if "data" in event:
-            try:
-                # allow_nan=False: NaN and Infinity aren't JSON, the relay's JSON.parse would refuse the whole PUT
-                too_large = len(json.dumps(whole, ensure_ascii=False, allow_nan=False).encode()) > REPLY_MAX
-            except (TypeError, ValueError, RecursionError):  # a set, a cycle, NaN or Infinity, nesting too deep
-                log(f"{user.name}: {payload['action']}'s answer isn't JSON")
-                whole = {**whole, "error": "answer not JSON"}
-                del whole["text"], whole["data"]
-            else:
-                if too_large:
-                    log(f"{user.name}: {payload['action']}'s answer is over {REPLY_MAX} bytes; left out")
-                    whole = {**whole, "error": "answer too large"}
-                    del whole["text"], whole["data"]
-        feed.add(whole)
+        event = assist_event(payload, client_id, result)
+        if event.get("error") in (NOT_JSON, TOO_LARGE):
+            log(f"{user.name}: {payload['action']}'s answer left out: {event['error']}")
+        feed.add(event)
 
-    tab = payload["kind"] != "assist"
-    if tab:
-        with _tab_lock:
-            taken = _tab_actions.get(user.name, 0) < TAB_ACTIONS_MAX
-            if taken:
-                _tab_actions[user.name] = _tab_actions.get(user.name, 0) + 1
-        if not taken:
-            answer({"error": "too many requests"})
-            return
-    elif user.name in _assisting:
-        answer({"error": "one at a time: the last one is still being improved"})
-        return
+    limiter = _tab_actions if payload["kind"] == "tab_action" else _assisting
+    if not offers_request(user, payload):
+        log(f"{user.name}: a chat {payload['kind']} for {payload['action']}, which isn't offered to them; dropped")
+        answer({"error": CANT_NOW})
+    elif not limiter.take(user.name):
+        answer({"error": limiter.busy})
     else:
-        _assisting.add(user.name)
+        later(run_request, user, payload, answer, limiter)
 
-    def run():
-        try:
-            if not tab:
-                log(f"{user.name}: improving {payload['field']} of {payload['action']}")
-                given = offer(name, "chat_assist", user, action, payload["field"], payload["values"])
-            else:
-                log(f"{user.name}: {payload['action']} from its tab")
-                given = offer(name, "chat_tab_action", user, action, payload["values"])
-            answer(given or {"error": "that add-in can't do it now"})
-        finally:
-            if tab:
-                with _tab_lock:
-                    _tab_actions[user.name] = _tab_actions.get(user.name, 1) - 1
-            else:
-                _assisting.discard(user.name)
-    later(run)
+
+def run_request(user, payload, answer, limiter):
+    """Ask the add-in a request names (chat_assist or chat_tab_action) and answer with what it gives."""
+    name, action = payload["action"].split(":", 1)
+    try:
+        if payload["kind"] == "assist":
+            log(f"{user.name}: improving {payload['field']} of {payload['action']}")
+            given = offer(name, "chat_assist", user, action, payload["field"], payload["values"])
+        else:
+            log(f"{user.name}: {payload['action']} from its tab")
+            given = offer(name, "chat_tab_action", user, action, payload["values"])
+        answer(given or {"error": CANT_NOW})
+    finally:
+        limiter.free(user.name)
+
+
+def assist_event(payload, client_id, result):
+    """The assist_result event for an add-in's answer to a request: its text, and its data when that
+    goes whole, else why not."""
+    event = {"kind": "assist_result", "client_id": client_id, "action": payload["action"],
+             "field": payload.get("field"), **answer_of(result)}
+    problem = "data" in event and unfit(event)
+    if not problem:
+        return event
+    return {**{k: v for k, v in event.items() if k not in ("text", "data")}, "error": problem}
+
+
+def answer_of(result):
+    """What an add-in's answer says: {"text"}, with "data" when it sent some, or {"error"}."""
+    result = result if isinstance(result, dict) else {}
+    text = result.get("text")
+    has_text = isinstance(text, str) and text.strip()
+    if not (has_text or "data" in result and not result.get("error")):
+        return {"error": str(result.get("error") or "nothing came back")}
+    said = {"text": text if has_text else "ok"}
+    return {**said, "data": result["data"]} if "data" in result else said
+
+
+def unfit(event):
+    """Why an answer with data can't go whole (NOT_JSON or TOO_LARGE), or None."""
+    try:
+        # allow_nan=False: NaN and Infinity aren't JSON, the relay's JSON.parse would refuse the whole PUT
+        size = len(json.dumps(event, ensure_ascii=False, allow_nan=False).encode())
+    except (TypeError, ValueError, RecursionError):  # a set, a cycle, NaN or Infinity, nesting too deep
+        return NOT_JSON
+    return TOO_LARGE if size > REPLY_MAX else None
 
 
 # --- what other add-ins bring to the chat ---
@@ -404,18 +406,44 @@ def offer(name, hook, *args):
     return next((given for _, given in offered(hook, *args, only=name)), None)
 
 
+def listed(hook, user, only=None):
+    """(add-in, item) for each item with an id that the add-ins that are on (only the one called
+    only, when given) offer user through hook: chat_tabs, chat_models or chat_actions."""
+    return [(name, item) for name, items in offered(hook, user, only=only) for item in items or []
+            if isinstance(item, dict) and item.get("id")]
+
+
 def extras(user):
     """The tabs, models and actions the add-ins that are on bring to user's chat."""
-    def listed(hook):
-        return [(name, item) for name, items in offered(hook, user) for item in items or []
-                if isinstance(item, dict) and item.get("id")]
     return {"tabs": [{"id": f"{name}:{t['id']}", "title": tab_title(t), "addon": name,
-                      "module": f"addons/{name}/{module_of(t)}"} for name, t in listed("chat_tabs")],
+                      "module": f"addons/{name}/{module_of(t)}"} for name, t in listed("chat_tabs", user)],
             "models": [{"target": f"{name}:{m['id']}", "label": str(m.get("label") or m["id"]),
                         "hint": m.get("hint") or "", "group": m.get("group") or name, "badge": m.get("badge") or ""}
-                       for name, m in listed("chat_models")],
-            "actions": [{**a, "id": f"{name}:{a['id']}", "addon": name} for name, a in listed("chat_actions")],
+                       for name, m in listed("chat_models", user)],
+            "actions": [{**a, "id": f"{name}:{a['id']}", "addon": name} for name, a in listed("chat_actions", user)],
             "assist": assisters()}
+
+
+def offers_model(user, target):
+    """Whether target ("<add-in>:<id>") is one of the models its add-in offers user now."""
+    name, model = target.split(":", 1)
+    return any(str(m["id"]) == model for _, m in listed("chat_models", user, only=name))
+
+
+def offers_request(user, payload):
+    """Whether the add-in a request names offers user what the request is for: one of its tabs for a
+    tab's request; for an assist, the action, with the field among its form's fields that ask for assist."""
+    name, action = payload["action"].split(":", 1)
+    if payload["kind"] == "tab_action":
+        return bool(listed("chat_tabs", user, only=name))
+    return any(str(a["id"]) == action and payload["field"] in assisted_fields(a)
+               for _, a in listed("chat_actions", user, only=name))
+
+
+def assisted_fields(action):
+    """The names of an action's form fields that ask for assist."""
+    form = action.get("form")
+    return {f.get("name") for f in form if isinstance(f, dict) and f.get("assist")} if isinstance(form, list) else set()
 
 
 def tab_title(tab):
@@ -501,9 +529,12 @@ def signed_recently(payload, now):
     ago: a message that waited at the relay while the machine was offline still goes. Else None."""
     from multiclaude.router import panel
     init_data = str(payload.get("init_data") or "")
+    fields = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    if "page" in fields:
+        return None  # the relay signed it for one of the person's own pages, to vouch for them there alone
     try:
         queued_at = float(payload.get("queued_at"))
-        signed_at = int(dict(urllib.parse.parse_qsl(init_data)).get("auth_date", ""))
+        signed_at = int(fields.get("auth_date", ""))
     except (TypeError, ValueError):
         return None
     if not now - QUEUED_WITHIN <= queued_at <= now + CLOCK_SKEW:

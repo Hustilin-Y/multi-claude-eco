@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import time
+from typing import NamedTuple
 
 from multiclaude import bot, config, jsonfile, paths
 from multiclaude.addons.chat import events, files
@@ -33,6 +34,17 @@ PUT_RETRY = 5.0              # after a PUT that failed
 LOOK_EVERY = 2.0             # seconds between looks at the status line (settings, the current transcript)
 EXTRAS_EVERY = 30.0          # and at what other add-ins bring to the chat (tabs, models, actions)
 RELAY_KEEPS = 24 * 3600      # the relay drops events this old, so after that it holds nothing to clear
+
+
+class Built(NamedTuple):
+    """A backfill built without the feed's lock: its events, and where following the transcript at
+    path (read_to) and the outbox (outbox_at) goes on."""
+    screen: bool
+    path: str | None
+    read_to: int
+    outbox_at: int
+    events: list
+    extras: dict
 
 
 def model_alias(model):
@@ -78,6 +90,7 @@ class Feed:
         self.next_extras, self.extras = 0.0, {}  # what other add-ins bring (chat.extras)
         self.waking_since = None          # a message came for it asleep: "waking" until its transcript moves
         self.screen = None                # whether the chat screen was on when it was built
+        self.clears = 0                   # the /clears so far, so a backfill knows one came while it was built
 
     @property
     def name(self):
@@ -94,37 +107,61 @@ class Feed:
         with self.lock:
             self.watching_until = now + WATCH_FOR
             self.watched = now
-            if (backfill or not self.ready) and not self.backfilling:
+            start = (backfill or not self.ready) and not self.backfilling
+            if start:
                 self.backfilling = True
-                later(self.backfill)
+        if start:
+            later(self.backfill)
 
     def backfill(self):
         """The last BACKFILL events of the current conversation, in place of what the relay holds.
         With the chat screen off, none of the conversation: only what other add-ins bring."""
         try:
-            with self.lock:
-                from multiclaude.addons import chat
-                screen = chat.screen()
-                path = current_transcript(self.user, left=self.left) if screen else None
-                built, cursor, read_to = history(self.user, path, files.size_of(path) if path else 0, None) if screen \
-                    else ([], None, 0)
-                self.transcript, self.transcript_at, self.steps = path, read_to, events.StepBook()
-                self.outbox_at = files.size_of(files.outbox(self.name))
-                answers = [e for e in self.pending if e["kind"] == "assist_result"]  # not yet put: they go on
-                self.pending, self.status, self.settings = [], None, None
-                now = time.time()
-                theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
-                for event in merged(built + theirs):
-                    self.add(event, now)
-                self.screen = screen  # what it was built for: a change builds it afresh (tick)
-                if screen:
-                    self.add({"kind": "history", "cursor": cursor}, now)
-                for event in answers:  # the relay strips their data unless the page waits for it
-                    self.add({k: v for k, v in event.items() if k not in ("seq", "at")}, now)
-                self.look(now, force=True)
-                self.replace, self.ready, self.next_put = True, True, 0.0
+            while not self.backfilled():
+                pass
         finally:
             self.backfilling = False
+
+    def backfilled(self):
+        """Build the backfill without the lock, which messages and notices take meanwhile, and swap it
+        in under it; False when a /clear came meanwhile, so what was built is the old conversation."""
+        from multiclaude.addons import chat
+        with self.lock:
+            since, clears, screen = self.seq, self.clears, chat.screen()
+            path = current_transcript(self.user, left=self.left) if screen else None
+        built = self.build(screen, path)
+        with self.lock:
+            if self.clears != clears:
+                if path:
+                    self.left.add(path)  # picked before that /clear: the old conversation's
+                return False
+            self.swap_in(built, since)
+            return True
+
+    def build(self, screen, path):
+        """What a backfill puts on the relay: the conversation in path, and what other add-ins bring."""
+        from multiclaude.addons import chat
+        outbox_at = files.size_of(files.outbox(self.name))  # read first: a record sent meanwhile comes twice, never not at all
+        shown, cursor, read_to = history(self.user, path, files.size_of(path) if path else 0, None)
+        theirs = [e for e in chat.backfilled(self.user) if screen or e.get("kind") == "addon_state"]
+        found = merged(shown + theirs) + ([{"kind": "history", "cursor": cursor}] if screen else [])
+        return Built(screen, path, read_to, outbox_at, found, chat.extras(self.user))
+
+    def swap_in(self, built, since):
+        """built in place of what waits for the relay; what came while it was built (seq past since)
+        and the answers not yet put go on after it."""
+        came = [e for e in self.pending if e["seq"] > since or e["kind"] == "assist_result"]
+        self.transcript, self.transcript_at, self.steps = built.path, built.read_to, events.StepBook()
+        self.outbox_at, self.screen = built.outbox_at, built.screen  # a change of screen builds it afresh (tick)
+        self.pending, self.status, self.settings = [], None, None
+        now = time.time()
+        self.extras, self.next_extras = built.extras, now + EXTRAS_EVERY
+        for event in built.events:
+            self.add(event, now)
+        for event in came:  # the relay strips an answer's data unless the page waits for it
+            self.add({k: v for k, v in event.items() if k not in ("seq", "at")}, now)
+        self.look(now, force=True)
+        self.replace, self.ready, self.next_put = True, True, 0.0
 
     # --- events ---
 
@@ -145,8 +182,8 @@ class Feed:
                 with self.lock:
                     self.ready, self.pending = False, []  # the next open backfills again
             return
-        if not self.ready or not self.lock.acquire(blocking=False):
-            return  # still backfilling
+        if not self.ready or self.backfilling or not self.lock.acquire(blocking=False):
+            return
         from multiclaude.addons import chat
         if chat.screen() != self.screen:  # turned on or off meanwhile: the page's next read builds it afresh
             self.ready = False
@@ -196,7 +233,7 @@ class Feed:
         if not force and now < self.next_look:
             return
         self.next_look = now + LOOK_EVERY
-        if force or now >= self.next_extras:
+        if now >= self.next_extras:
             self.next_extras, self.extras = now + EXTRAS_EVERY, chat.extras(self.user)
         snap = usage.snapshot(self.user) or {}
         model, effort = usage.model_and_effort(snap)
@@ -243,6 +280,7 @@ class Feed:
         with self.lock:
             if self.transcript:
                 self.left.add(self.transcript)
+            self.clears += 1
             self.pending = [e for e in self.pending if e["kind"] in ("status", "settings")]
             self.add({"kind": "cleared"}, now)
             self.transcript, self.steps, self.outbox_at, self.next_look = None, events.StepBook(), 0, 0.0
