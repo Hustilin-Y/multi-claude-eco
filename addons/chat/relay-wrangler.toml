@@ -1,0 +1,5 @@
+# Added to the relay's wrangler.toml by `assistant relay deploy` while the chat add-in is on: files
+# add-ins make for one person (chat.put_file), kept a day. relay-predeploy makes the bucket first.
+[[r2_buckets]]
+binding = "ADDON_FILES"
+bucket_name = "addon-files"
