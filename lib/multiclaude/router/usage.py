@@ -20,6 +20,9 @@ COSTS = paths.CLAUDE_DIR / "state" / "costs"
 # assistants' own credentials. The status line keeps the cache fresh too.
 PLAN_USAGE = str(paths.HOME / ".local" / "bin" / "claude-usage")
 PLAN_CACHE = paths.HOME / ".cache" / "claude-usage" / "usage.json"
+# Left by claude-usage --cache after a fetch that failed, and taken away after one that worked.
+PLAN_FAILED = PLAN_CACHE.parent / "error"
+PLAN_LOGIN = paths.HOME / ".config" / "claude-usage" / "credentials.json"
 PLAN_FRESH = 5 * 60  # as system/statusline.sh: limits are shown in whole percent and warned about at 80/90/99%
 PLAN_FETCH_TIMEOUT = 20
 PLAN_STALE = 15 * 60      # older than this (fetching keeps failing): say how old
@@ -67,13 +70,32 @@ def model_and_effort(snap):
 
 def read_plan():
     """(the cached plan usage, its age in seconds), or (None, None)."""
-    data = jsonfile.read_json(PLAN_CACHE)
-    if not isinstance(data, dict):
+    data, fetched = jsonfile.read_json(PLAN_CACHE), plan_fetched()
+    if not isinstance(data, dict) or fetched is None:
         return None, None
+    return data, time.time() - fetched
+
+
+def plan_fetched():
+    """When the cached plan usage was fetched, as a timestamp, or None."""
     try:
-        return data, time.time() - os.path.getmtime(PLAN_CACHE)
+        return os.path.getmtime(PLAN_CACHE)
     except OSError:
-        return None, None
+        return None
+
+
+def plan_stale_as_of():
+    """When the cached plan usage was fetched, if that is over PLAN_STALE ago; else None."""
+    fetched = plan_fetched()
+    return fetched if fetched is not None and time.time() - fetched > PLAN_STALE else None
+
+
+def plan_fetching():
+    """How fetching the plan's limits goes here: {"fetched": when the cache was last filled, or None,
+    "failing": whether the last fetch failed}; None when claude-usage has no login, so nothing fetches them."""
+    if not PLAN_LOGIN.exists():
+        return None
+    return {"fetched": plan_fetched(), "failing": PLAN_FAILED.exists()}
 
 
 def refresh_plan():

@@ -85,7 +85,7 @@ class Turn:
         self.failed = None       # a Failure the desk hasn't dealt with yet (recovery.py)
         self.model = None        # the model of its latest reply (the model-fallback add-in reads it)
         self.stalled = False     # judged stuck, and nothing written since: a dialog may still open
-        self.ended_with_queue = False  # its turn ended while items still counted as queued
+        self.waits_for_queued = False  # no turn runs, yet items still count as queued (settle)
         self.scheduled = 0.0     # when it last scheduled something inside Claude Code (SCHEDULING_TOOLS)
 
     def end(self):
@@ -117,7 +117,7 @@ class Turn:
         self.stalled = False
         kind = entry.get("type")
         if kind == "assistant" or (kind == "user" and not entry.get("queueTranscriptOnly")):
-            self.ended_with_queue = False
+            self.waits_for_queued = False
         event = turn_event(entry)
         if event == "queued":
             self.busy, self.only_queued = True, False
@@ -126,13 +126,17 @@ class Turn:
             self.handle_reply(entry)
         elif event == "interrupted" and self.pending == 0:
             self.end()  # Escape (or /stop) ends a turn without the usual turn_duration entry
-        elif event == "noted" and self.pending == 0 and not self.in_turn:
-            self.end()  # a queued item Claude Code only wrote down, starting no turn
+        elif event == "noted" and not self.in_turn:
+            self.end_unless_queued()  # a queued item Claude Code only wrote down, starting no turn
         elif event == "ended":
-            if self.pending == 0:
-                self.end()
-            else:
-                self.ended_with_queue = True
+            self.end_unless_queued()
+
+    def end_unless_queued(self):
+        """End the turn, or with items still counted as queued, wait for the turn Claude Code starts for them."""
+        if self.pending == 0:
+            self.end()
+        else:
+            self.waits_for_queued = True
 
     def handle_reply(self, entry):
         content = (entry.get("message") or {}).get("content") or []
@@ -161,11 +165,12 @@ class Turn:
                 self.scheduled = written_at(entry)
 
     def settle(self, now):
-        """End a turn whose queued items never started one: the count was off, as Code Mode's
-        poll results don't always pair an enqueue with a dequeue, and the turn would wait for the stuck check."""
-        if self.ended_with_queue and now - self.last_write > QUEUED_TURN_GRACE:
+        """End a turn whose queued items never started one: the count was off, and the turn would wait
+        for the stuck check. Code Mode's poll results don't always pair an enqueue with a dequeue, and an
+        item a claude process queued just before it was ended goes with it, never dequeued."""
+        if self.waits_for_queued and now - self.last_write > QUEUED_TURN_GRACE:
             log(f"{self.name}: no turn started for the {self.pending} items counted as queued; idle")
-            self.ended_with_queue = False
+            self.waits_for_queued = False
             self.reset()
 
     def postpone_stuck(self, now):

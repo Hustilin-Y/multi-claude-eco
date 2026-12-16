@@ -7,10 +7,11 @@ ACCESS="$TELEGRAM_DIR/access.json"
 export LC_ALL=C.UTF-8
 
 JOB_TIMEOUT=3600  # seconds; a scheduled job still running after this is stopped
+JOB_BASH_TIMEOUT_MS=1200000  # a job's tg may wait 15 minutes for a pause in the person's talk (talking.py)
 RUNS_KEPT=200     # each person's latest job runs kept for the control panel's Activity
 PREVIEW_MAX=300   # characters of a run's answer kept with it
 TG_HELD=75        # tg's exit code when Telegram was out of reach and it holds the message to send later
-JOB_PROMPT='You are running as a scheduled job, not a live chat. Your final response is sent to the user on Telegram verbatim, so make it the message itself: no preamble, in Markdown as described under "Formatting" in your instructions. To send files as well, use `tg send --file PATH`. If there is nothing worth telling the user, respond with exactly NOTHING.'
+JOB_PROMPT='You are running as a scheduled job, not a live chat. Your final response is sent to the user on Telegram verbatim, so make it the message itself: no preamble, in Markdown as described under "Formatting" in your instructions. To send files as well, use `tg send --file PATH`. If there is nothing worth telling the user, respond with exactly NOTHING. Messages you send with tg wait for a pause in the conversation between the user and their live assistant (at most 15 minutes) before they go out, so give tg no short timeout. Only for what cannot wait, such as an alert to leave now, add --now (tg send --now, tg ask --now).'
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -75,6 +76,7 @@ cmd_install() {
   install_rules
   install_telegram_plugin
   install_services
+  install_needrestart_config
   install_shared_sync
   install_health_samples
   echo "Installed for $(id -un). Next: assistant setup"
@@ -184,6 +186,13 @@ install_services() {
   done
   sudo systemctl daemon-reload
   sudo systemctl enable assistant-watcher >/dev/null 2>&1
+}
+
+# needrestart restarted the bot's services after library updates in the middle of people's work; the
+# router restarts them itself once everyone is idle (ARCHITECTURE.md, "It moves the bot onto…").
+install_needrestart_config() {
+  [ -d /etc/needrestart/conf.d ] || return 0
+  sudo install -m 644 "$ROOT/system/needrestart.conf" /etc/needrestart/conf.d/assistant.conf
 }
 
 # Every 10 minutes, `assistant shared sync` moves what every person has into ~/.claude (README).
@@ -436,7 +445,7 @@ job_title() {
 }
 
 cmd_job() {
-  local user prompt ws id title started output answer outcome status=0 sending=0 preview="" cost=""
+  local user prompt ws id title started output answer outcome status=0 sending=0 preview="" cost="" job_mark=1
   local -a claude_options=()
   user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
   # The job's own limits, each one of Claude Code's flags:
@@ -444,8 +453,10 @@ cmd_job() {
   #     it wasn't given (a job that only reads and takes notes, say);
   #   --deny: never these tools, MCP ones included (sending mail, printing…);
   #   --model: this model rather than the person's saved one (a cheaper one for frequent jobs).
+  # --now: its messages go at once, not after a pause in the person's talk (talking.py).
   while true; do
     case "${1:-}" in
+      --now) job_mark=now; shift ;;
       --tools) claude_options+=(--tools "${2:-}" --strict-mcp-config); shift 2 ;;
       --deny) claude_options+=(--disallowedTools "${2:-}"); shift 2 ;;
       --model) claude_options+=(--model "${2:-}"); shift 2 ;;
@@ -453,7 +464,7 @@ cmd_job() {
     esac
   done
   prompt="$*"
-  [ -n "$prompt" ] || die 'usage: assistant job [--user <name>] [--tools <tools>] [--deny <tools>] [--model <model>] "<instructions>"'
+  [ -n "$prompt" ] || die 'usage: assistant job [--user <name>] [--now] [--tools <tools>] [--deny <tools>] [--model <model>] "<instructions>"'
   ws="$HOME/workspaces/$user"
   id=$(user_field "$user" telegram_id)
   [ -n "$id" ] && [ -d "$ws" ] || die "unknown user '$user' (see $USERS)"
@@ -473,7 +484,8 @@ cmd_job() {
   # load the Telegram plugin: a second copy would take over the live bot, and a
   # failed one makes Claude skip the plugin at the next start. The prompt goes in
   # on stdin, so one starting with "-" isn't taken for an option.
-  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" \
+  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" ASSISTANT_JOB="$job_mark" \
+             BASH_DEFAULT_TIMEOUT_MS="$JOB_BASH_TIMEOUT_MS" BASH_MAX_TIMEOUT_MS="$JOB_BASH_TIMEOUT_MS" \
              timeout "$JOB_TIMEOUT" claude -p --output-format json \
              --settings "$TELEGRAM_PLUGIN_OFF" \
              --permission-mode auto --permission-prompts none --no-session-persistence \
@@ -496,7 +508,7 @@ cmd_job() {
     outcome=sent preview=$answer
   fi
   printf '=== %s | %s | %s\n%s\n\n' "$(date -Is)" "$user" "$prompt" "$answer" >> "$ROOT/logs/jobs.log"
-  if [ "$outcome" != nothing ] && ! printf '%s' "$answer" | cmd_notify --user "$user"; then
+  if [ "$outcome" != nothing ] && ! printf '%s' "$answer" | ASSISTANT_JOB="$job_mark" cmd_notify --user "$user"; then
     sending=1
     [ "$outcome" = failed ] || outcome=failed preview="Couldn't send it on Telegram: $answer"
   fi
@@ -768,6 +780,27 @@ restart_router() {
   sudo systemctl restart assistant-watcher && echo "Restarted the router."
 }
 
+# A program hands that person's assistant a message (an e-mail they sent to its address, say), which the
+# router types in like one of theirs, under a header saying where it comes from (router/told.py).
+cmd_tell() {
+  local user source intro body
+  user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
+  [ "${1:-}" = "--from" ] && [ $# -eq 3 ] && [ -n "$2" ] && [ -n "$3" ] \
+    || die 'usage: assistant tell [--user <name>] --from "<where it comes from>" "<what it is>" < message'
+  source=$2 intro=$3
+  [ -n "$(user_field "$user" telegram_id)" ] || die "unknown user '$user' (see $USERS)"
+  body=$(cat)
+  [ -n "${body//[[:space:]]/}" ] || die "the message on stdin is empty"
+  mkdir -p "$ROOT/state/told/$user"
+  local name; name="$ROOT/state/told/$user/$(date +%s%N)"
+  # Written aside and renamed, so the router never reads half a message.
+  printf '%s' "$body" | python3 -I -c 'import json, sys, time
+json.dump({"from": sys.argv[1], "intro": sys.argv[2], "body": sys.stdin.read(), "at": time.time()}, sys.stdout)' \
+    "$source" "$intro" > "$name.tmp"
+  mv "$name.tmp" "$name.json"
+  echo "The router types it into $user's assistant once it's free."
+}
+
 cmd_notify() {
   local user text id
   user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
@@ -805,9 +838,10 @@ assistant start-users           Start any user assistant that isn't running, unl
 assistant wake <name>           Start a user's assistant that was put to sleep while idle
                                 ("hibernate_after_minutes" in config.json), as their next
                                 message does
-assistant job [--user <name>] [--tools <tools>] [--deny <tools>] [--model <model>] "<task>"
+assistant job [--user <name>] [--now] [--tools <tools>] [--deny <tools>] [--model <model>] "<task>"
                                 Run a one-shot task in that user's workspace and send them
                                 the result (used by cron; default user: the owner); with
+                                --now, its messages don't wait for a pause in the chat; with
                                 --tools, only those built-in tools and no MCP servers; with
                                 --deny, never those tools; with --model, that model
 assistant reload-plugins [--user <name>]
@@ -818,6 +852,10 @@ assistant background [--user <name>] <pid> "<what>"
                                 (default: the assistant running it), so their /stop ends it too
 assistant notify [--user <name>] "<msg>"
                                 Send a Telegram message to one user (default: the owner)
+assistant tell [--user <name>] --from "<source>" "<what it is>" < message
+                                Hand that user's assistant a message from a program (an e-mail
+                                to its address, say): the router types it in, headed
+                                "[<source> · <time>] <what it is>"
 assistant cron add [--user <name>] "<purpose>" "<cron line>"...
                                 Add a job of that user's (default: the assistant running it,
                                 else the owner) to the shared crontab, under its
@@ -860,6 +898,7 @@ case "${1:-help}" in
   start|stop|restart) sudo systemctl "$1" assistant ;;
   job)     shift; cmd_job "$@" ;;
   notify)  shift; cmd_notify "$@" ;;
+  tell)    shift; cmd_tell "$@" ;;
   reload-plugins) shift; cmd_reload_plugins "$@" ;;
   background) shift; cmd_background "$@" ;;
   cron)    shift; cmd_cron "$@" ;;

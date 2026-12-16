@@ -51,6 +51,12 @@ export function duration(seconds) {
   return `${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
+/* What a plan limit's meter says (Unix seconds): when it resets, or how old it is while the limits are stale. */
+export function limitDetail(resets, staleAsOf, now) {
+  if (staleAsOf) return `as of ${duration(now - staleAsOf)} ago`;
+  return resets > now ? `resets in ${duration(resets - now)}` : "";
+}
+
 /* A moment (Unix seconds) in timeZone: "today 21:00", "yesterday 08:00", "tomorrow 09:00", "Sun 18 Oct, 10:00". */
 export function moment(when, timeZone, now = Date.now()) {
   const date = new Date(when * 1000);

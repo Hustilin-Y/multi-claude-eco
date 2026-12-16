@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { duration, moment, money, outcomeOf, runFacts, size, tallyText } from "../public/app/format.js";
+import { duration, limitDetail, moment, money, outcomeOf, runFacts, size, tallyText } from "../public/app/format.js";
 
 const NOW = Date.UTC(2026, 9, 13, 12, 0);  // Tue 13 Oct 2026, 15:00 in Athens
 const at = (utc) => Date.parse(utc) / 1000;
@@ -42,6 +42,13 @@ test("a moment further off says its day and date", () => {
   assert.equal(moment(at("2026-10-14T06:00:00Z"), ATHENS, NOW), "tomorrow 09:00");
   assert.equal(moment(at("2026-10-18T07:00:00Z"), ATHENS, NOW), "Sun 18 Oct, 10:00");
   assert.equal(moment(at("2026-10-13T22:30:00Z"), ATHENS, NOW), "tomorrow 01:30");  // still the 13th in UTC
+});
+
+test("a plan limit says when it resets, nothing once that has passed, and how old it is while stale", () => {
+  const now = NOW / 1000;
+  assert.equal(limitDetail(now + 3 * 3600, null, now), "resets in 3 h 0 min");
+  assert.equal(limitDetail(now - 60, null, now), "");
+  assert.equal(limitDetail(now - 60, now - 31 * 24 * 3600, now), "as of 31 d 0 h ago");
 });
 
 test("a duration reads in minutes, hours and days", () => {

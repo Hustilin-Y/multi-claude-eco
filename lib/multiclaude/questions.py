@@ -27,6 +27,16 @@ def checklist_buttons(items, ticked):
                                 for n, item in enumerate(items)]}
 
 
+def kept_checklists(folder):
+    """The message ids of the checklists kept in folder (paths.ASKS/<chat>)."""
+    ids = set()
+    for path in folder.glob("*.json"):
+        kept = jsonfile.read_json(path, {})
+        if path.stem.isdigit() and isinstance(kept, dict) and kept.get("kind") == CHECKLIST:
+            ids.add(int(path.stem))
+    return ids
+
+
 def save(folder, message_id, question, options, kind=None, **more):
     """Keep a question in folder (paths.ASKS/<chat>) by its message id, and drop the month-old
     ones. kind marks a question the router answers itself (its own, or a checklist); a tap on it

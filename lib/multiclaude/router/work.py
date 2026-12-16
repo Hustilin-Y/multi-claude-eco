@@ -7,7 +7,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 
-from multiclaude import addons, bot, questions, telegram
+from multiclaude import addons, bot, questions, telegram, users
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
 from multiclaude.router import approvals, inbound, switching
@@ -362,20 +362,46 @@ def wipe_chats(user, note):
     The note goes out before anything is deleted: a Telegram chat with a bot that stands empty,
     even for a moment, shows a big Start button, as if they had never talked. Messages sent
     after the /clear, still on their way to the fresh context, stay."""
-    waiting = {str(w.msg_id) for w in user.queue if isinstance(w, Deliver)}
-    keep = {int(m) for m in waiting if m.isdigit()}
-    before, recorded = time.time(), telegram.ChatHistory(user.chat_id).take_deletable(keep)
-    post_wipe_note(user, note)
-    delete_history(user.chat_id, recorded, keep)
+    waiting = on_their_way(user)
+    keep = telegram_ids(waiting)
+    before, taken = time.time(), telegram.ChatHistory(user.chat_id).take(keep)
+    post_wipe_note(user, note, stuck_note(user.chat_id, taken.too_old))
+    delete_history(user.chat_id, taken.deletable, keep)
     addons.call("after_wipe", user, before, waiting)
 
 
-def post_wipe_note(user, note):
+def on_their_way(user):
+    """The ids of the person's messages still queued for their assistant, as their apps give them."""
+    return {str(w.msg_id) for w in list(user.queue) if isinstance(w, Deliver)}
+
+
+def telegram_ids(msg_ids):
+    """The ids among msg_ids that are Telegram's: numbers (Slack's are timestamps)."""
+    return {int(m) for m in msg_ids if m.isdigit()}
+
+
+def post_wipe_note(user, note, stuck=""):
     """Say note in the chat the person wrote from, and quietly in their Telegram chat too when
-    that was another app's: the Telegram chat is emptied as well, and must not stand empty."""
-    user.say(user.reply_to.wipe_note(note) if user.reply_to else note)
-    if user.chat_id and not isinstance(user.reply_to, TelegramChat):
-        TelegramChat(user.chat_id).send(note, quiet=True)
+    that was another app's: the Telegram chat is emptied as well, and must not stand empty.
+    stuck: what stayed in the Telegram chat, said there only."""
+    in_telegram = "\n\n".join(filter(None, (note, stuck)))
+    from_telegram = isinstance(user.reply_to, TelegramChat)
+    if user.reply_to:
+        user.say(user.reply_to.wipe_note(in_telegram if from_telegram else note))
+    if user.chat_id and not from_telegram:
+        TelegramChat(user.chat_id).send(in_telegram, quiet=True)
+
+
+def stuck_note(chat, sent_times):
+    """What to tell the person of the messages that stay in their Telegram chat, too old for a bot
+    to delete, sent at sent_times; "" when there are none."""
+    if not sent_times:
+        return ""
+    first, last = (users.local_day_and_time(chat, when) for when in (min(sent_times), max(sent_times)))
+    what = "1 older message" if len(sent_times) == 1 else f"{len(sent_times)} older messages"
+    when = f"from {first}" if first == last else f"from {first} to {last}"
+    return (f"⚠️ {what} {when} stayed in this chat: Telegram lets a bot delete only messages less than "
+            "48 hours old. To delete them yourself, long-press one, tap Select, mark the rest and tap Delete.")
 
 
 def delete_history(chat, recorded, keep):

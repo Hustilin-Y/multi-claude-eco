@@ -34,6 +34,12 @@ SETTINGS_LOCK = STATE / "shared.lock"
 JOB_RUNS = STATE / "job-runs"
 # A lock per browser being taken over, <its stream port>.lock: one take-over of a browser at a time.
 TAKEOVERS = STATE / "takeovers"
+# Messages programs hand a person's assistant (`assistant tell`), a JSON file each in told/<name>/,
+# until the router types them in (router/told.py).
+TOLD = STATE / "told"
+# When each person last talked with their assistant, a file per chat whose modification time says
+# so: the router and tg mark it, and a scheduled job's messages wait for a pause in it (talking.py).
+TALKING = STATE / "talking"
 # The machine's health, written by `assistant health sample` (health/): the latest sample, a week of
 # them, and where each alert stands.
 HEALTH = STATE / "health"

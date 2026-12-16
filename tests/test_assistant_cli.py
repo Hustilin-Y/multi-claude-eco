@@ -1,5 +1,6 @@
 """Tests for the `assistant` CLI's setup, notify, job and addon, with a fake claude, systemctl, sudo
 and crontab and a fake Bot API."""
+import ast
 import fcntl
 import hashlib
 import json
@@ -8,10 +9,33 @@ import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
 from conftest import ALICE_CHAT, BIN, BOB_CHAT, FakeClaude, FakeProc, session_env
+
+ADD_IN_FOLDERS = (BIN.parent / "addons", BIN.parent / "lib" / "multiclaude" / "addons")
+
+
+def add_ins_of_the_repo():
+    """ALL, read from the add-ins package's source: these tests run the CLI on a copy of the checkout and
+    import nothing of the library."""
+    source = (ADD_IN_FOLDERS[1] / "__init__.py").read_text()
+    return next(set(ast.literal_eval(node.value)) for node in ast.parse(source).body
+                if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "ALL" for t in node.targets))
+
+
+REPOS_ADD_INS = add_ins_of_the_repo()
+
+
+def repos_own(folder, names):
+    """copytree's ignore: __pycache__, and add-ins installed beside the repo's own (kept out of git), so
+    every checkout tests the same add-ins."""
+    if Path(folder) not in ADD_IN_FOLDERS:
+        return {"__pycache__"} & set(names)
+    return {name for name in names
+            if name != "__init__.py" and Path(name).stem.replace("_", "-") not in REPOS_ADD_INS}
 
 
 class Home:
@@ -21,12 +45,12 @@ class Home:
         self.home = tmp_path / "home"
         self.root = self.home / "assistant"
         (self.root / "bin").mkdir(parents=True)
-        shutil.copytree(BIN.parent / "lib", self.root / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(BIN.parent / "lib", self.root / "lib", ignore=repos_own)
         for path in BIN.iterdir():
             if path.is_file():
                 shutil.copy2(path, self.root / "bin" / path.name)
         for folder in ("addons", "system", "templates"):
-            shutil.copytree(BIN.parent / folder, self.root / folder)
+            shutil.copytree(BIN.parent / folder, self.root / folder, ignore=repos_own)
         (self.root / "users.json").write_text(json.dumps(
             {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"}}))
         (self.home / "workspaces" / "alice").mkdir(parents=True)
@@ -166,6 +190,58 @@ def test_a_job_sends_its_answer_and_records_its_cost(home):
     ledger = json.loads((home.home / ".claude" / "state" / "costs" / "job-s1.json").read_text())
     assert (ledger["name"], ledger["last"]) == ("alice", 0.02)
     assert "Rain at 5pm." in home.jobs_log()
+
+
+def test_a_jobs_answer_waits_for_a_pause_in_the_persons_talk(home):
+    """A job runs marked as one, so its tg calls, and the answer sent for it, wait (talking.py)."""
+    home.fake.on(["-p"], stdout=job_answer("Rain at 5pm."))
+    mark = home.root / "state" / "talking" / ALICE_CHAT
+    mark.parent.mkdir(parents=True)
+    almost = time.time() - (3 * 60 - 1.5)
+    mark.touch()
+    os.utime(mark, (almost, almost))
+    started = time.monotonic()
+
+    assert home.run("job", "--user", "alice", "check the weather").returncode == 0
+
+    assert time.monotonic() - started >= 1 and home.sent() == ["Rain at 5pm."]
+    assert home.fake.calls[0]["env"] == {"ASSISTANT_JOB": "1", "BASH_DEFAULT_TIMEOUT_MS": "1200000"}
+
+
+def test_a_job_that_cant_wait_sends_at_once(home):
+    home.fake.on(["-p"], stdout=job_answer("Leave by 9:35."))
+    mark = home.root / "state" / "talking" / ALICE_CHAT
+    mark.parent.mkdir(parents=True)
+    mark.touch()
+    started = time.monotonic()
+
+    home.run("job", "--user", "alice", "--now", "leave-now alert")
+
+    assert time.monotonic() - started < 30 and home.sent() == ["Leave by 9:35."]
+    assert home.fake.calls[0]["env"]["ASSISTANT_JOB"] == "now" and home.fake.calls[0]["stdin"] == "leave-now alert"
+
+
+def test_tell_leaves_a_message_for_the_router_to_type_into_the_assistant(home):
+    r = home.run("tell", "--user", "alice", "--from", "Email from Alice", "She sent this to your address.",
+                 typed="Compare the invoice\nwith the quote.")
+
+    assert r.returncode == 0, r.stderr
+    (waiting,) = (home.root / "state" / "told" / "alice").iterdir()
+    told = json.loads(waiting.read_text())
+    assert waiting.suffix == ".json" and abs(told.pop("at") - time.time()) < 60
+    assert told == {"from": "Email from Alice", "intro": "She sent this to your address.",
+                    "body": "Compare the invoice\nwith the quote."}
+
+
+@pytest.mark.parametrize("args, typed, error", [
+    (["--user", "alice", "--from", "Email", "intro"], " \n", "the message on stdin is empty"),
+    (["--user", "alice", "Email", "intro"], "hi", "usage: assistant tell"),
+    (["--user", "zed", "--from", "Email", "intro"], "hi", "unknown user 'zed'"),
+])
+def test_tell_refuses_a_message_it_cant_place(home, args, typed, error):
+    r = home.run("tell", *args, typed=typed)
+    assert r.returncode != 0 and error in r.stderr
+    assert not (home.root / "state" / "told").exists()
 
 
 def test_a_job_marks_its_folder_trusted_so_its_allowed_tools_count(home):
@@ -677,8 +753,8 @@ def test_addon_list_shows_each_add_in_off_with_what_it_does(home):
     out = home.run("addon", "list").stdout.splitlines()
 
     assert [line.split()[:2] for line in out] == [[name, "off"] for name in sorted(
-        ["backup", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri", "skill-notes",
-         "slack", "stickers", "voice-notes"])]
+        ["backup", "chat-tidy", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri",
+         "skill-notes", "slack", "stickers", "voice-notes"])]
     assert out[-1].endswith("off  Telegram voice notes are transcribed on the machine before the person's assistant gets them, "
                             "and so are voice clips recorded in Slack while the slack add-in is on too.")
 

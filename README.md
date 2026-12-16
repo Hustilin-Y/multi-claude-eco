@@ -13,7 +13,7 @@ Each person gets their own Claude Code session, folder (`~/workspaces/<name>`), 
 - **Assistants:** one tmux session per person (`u-<name>`), started by `bin/run-user.sh`, in that person's folder. Each replies through `bin/tg`, which calls the Telegram Bot API.
 - **Scheduled jobs:** cron lines the assistants write, each running `assistant job`: a one-shot Claude in a person's folder whose answer is sent to them.
 - **Shared plugins and skills:** each person installs their own; `assistant shared sync` moves what everyone has into `~/.claude`, so there's one copy to keep up to date.
-- **Machine health:** every 5 minutes, `assistant health sample` checks CPU, memory, swap, disks, the router and each person's assistant. The owner gets a Telegram message when something runs high or stops, and again when it's fine, and sees the machine in the control panel.
+- **Machine health:** every 5 minutes, `assistant health sample` checks CPU, memory, swap, disks, the router, each person's assistant and fetching the plan's limits. The owner gets a Telegram message when something runs high or stops, and again when it's fine, and sees the machine in the control panel.
 - **Browser take-overs:** when an assistant's browser hits something only its person can do (a CAPTCHA, a payment confirmation), `bin/takeover` sends them a private link to that browser, live, through a Cloudflare quick tunnel. They work in it on their phone or computer, tap Done, and the assistant carries on.
 - **Relay and control panel** (optional): a Cloudflare Worker in `relay/` that serves the control panel, a Telegram Mini App, and holds its taps until the router collects them. Add-ins that bring other apps (Slack, Siri, OwnTracks, a Reminders shortcut) come in through it too.
 
@@ -36,6 +36,18 @@ Add-ins are in the repo but off until the owner turns them on. The core works fu
 | [skill-notes](addons/skill-notes/README.md) | A quiet note in the chat whenever an assistant loads a skill | Nothing |
 | [backup](addons/backup/README.md) | Every night, everyone's settings, memory and files, and the bot's own, go into an encrypted backup off the machine | restic, and somewhere to keep the backups |
 | [service-notify](addons/service-notify/README.md) | Programs on the machine message the owner with pictures and buttons, and get the presses back, with no assistant in the loop | Nothing |
+| [chat-tidy](addons/chat-tidy/README.md) | A person's Telegram messages are deleted just before they turn 48 hours old, after which a bot can't delete them | Nothing |
+
+### Add-ins in other repos
+
+Some add-ins live in their own repositories and install beside the repo's own. Each comes with an install script that touches no tracked file, so `git pull` here stays clean. These two are by [Hustilin-Y](https://github.com/Hustilin-Y):
+
+| Add-in | What it does |
+| --- | --- |
+| [cad-workshop](https://github.com/Hustilin-Y/cad-workshop) | A person's assistant designs parts for 3D printing as code (build123d), reworks downloaded models, checks them and sends the preview and the print files |
+| [bambu](https://github.com/Hustilin-Y/bambu-mcp) | A person's assistant runs their Bambu Lab printer through bambu-mcp: status, camera, spools, slicing, costs; a print starts only when they press its button |
+
+Clone the repo, run its `multiclaude/install.sh`, then `assistant addon enable <name>`. Its `multiclaude/addon/README.md` has the details.
 
 ## Requirements
 
@@ -162,7 +174,7 @@ claude-usage login <code>     # with the code it shows
 claude-usage                  # prints the usage JSON
 ```
 
-The login is kept in `~/.config/claude-usage/credentials.json` and refreshes by itself.
+The login is kept in `~/.config/claude-usage/credentials.json` and refreshes by itself, until its refresh token expires: then fetching fails, `claude-usage` says why, and you sign in again as above. While fetching fails, the control panel shows how old the limits are instead of when they reset, and once they're an hour old the owner gets an alert (see [Machine health](#machine-health)). A plan without a 5-hour limit, such as Ultra, shows only its weekly ones.
 
 ### The control panel and the relay
 
@@ -218,7 +230,7 @@ assistant addon disable <name>
 
 Enabling runs the add-in's own setup, if it has one (voice-notes installs Whisper, stickers its renderer, slack checks its tokens, backup starts its repository), and disabling its teardown (backup takes its cron line out). Enabling lists it in `config.json`, adds its rules to the assistants' rules, restarts the router and prints anything left to do. Each assistant reads its new rules from its next `/clear` or restart. Each add-in's README says what it needs and how to set it up:
 
-- [slack](addons/slack/README.md), [siri](addons/siri/README.md), [voice-notes](addons/voice-notes/README.md), [stickers](addons/stickers/README.md), [locations](addons/locations/README.md), [reminders](addons/reminders/README.md), [quiet-hours](addons/quiet-hours/README.md), [model-fallback](addons/model-fallback/README.md), [skill-notes](addons/skill-notes/README.md), [backup](addons/backup/README.md), [service-notify](addons/service-notify/README.md)
+- [slack](addons/slack/README.md), [siri](addons/siri/README.md), [voice-notes](addons/voice-notes/README.md), [stickers](addons/stickers/README.md), [locations](addons/locations/README.md), [reminders](addons/reminders/README.md), [quiet-hours](addons/quiet-hours/README.md), [model-fallback](addons/model-fallback/README.md), [skill-notes](addons/skill-notes/README.md), [backup](addons/backup/README.md), [service-notify](addons/service-notify/README.md), [chat-tidy](addons/chat-tidy/README.md)
 
 ## Adding people
 
@@ -230,7 +242,7 @@ assistant pair <code> <name> "Display Name"     # approves them and closes pairi
 
 `assistant invite off` closes pairing without adding anyone. `assistant pair <code>` without a name only approves the code; `assistant add-user <name> <telegram id> ["Display Name"]` later gives an approved person their assistant. Telegram access is only ever changed on the machine, never from a chat message.
 
-A person's entry in `users.json` can also hold `"timezone"` (an IANA name such as `"Europe/Berlin"`), which sets the times the bot shows them. Their assistant sets it when it learns it, and they can change it in the control panel.
+A person's entry in `users.json` can also hold `"timezone"` (an IANA name such as `"Europe/Berlin"`), which sets the times the bot shows them. Their assistant sets it when it learns it, and they can change it in the control panel. `"panel_tabs"` (`[{"title": "Home", "url": "https://…"}]`, at most 4) adds web pages of their own as tabs in their control panel, after Settings. Each page opens in a frame, with Telegram's signed init data in its address as `tgWebAppData`; the page checks it with the bot's Mini App key (HMAC-SHA256 of the bot token, keyed with `WebAppData`) and should allow the relay as a `frame-ancestors` source.
 
 `"code_mode": true` turns on Claude Code's experimental [Code Mode](https://code.claude.com/docs/en/code-mode) for that person's assistant: Claude writes JavaScript that calls its tools, which saves tokens on tasks across many files. It takes effect at their next `/restart`, with a new conversation, and turning it off needs one too. The first time on a machine, Claude Code asks once in the terminal whether to turn it on: answer it with `assistant attach <name>`. Scheduled jobs don't use it.
 
@@ -238,7 +250,7 @@ A person's entry in `users.json` can also hold `"timezone"` (an IANA name such a
 
 | Command | What it does |
 | --- | --- |
-| `/clear` | Clears your assistant's conversation (memory is kept), first reloading its plugins and skills so it starts on their latest versions, and deletes your chat with the bot from the last 48 hours. While your assistant is busy, `/clear` waits for it to finish and says so, with a **Cancel** button. |
+| `/clear` | Clears your assistant's conversation (memory is kept), first reloading its plugins and skills so it starts on their latest versions, and deletes your chat with the bot from the last 48 hours. Telegram doesn't let a bot delete older messages, so its note says how many stayed (the chat-tidy add-in deletes them before they get that old). While your assistant is busy, `/clear` waits for it to finish and says so, with a **Cancel** button. |
 | `/restart` | A harder `/clear`: ends your assistant's Claude Code process at once, even mid-task or stuck, and starts a new one with a new conversation. That also reloads its MCP servers, plugins and settings. Memory, files and session-only `/model` and `/effort` switches stay. |
 | `/stop` | Stops what your assistant is doing, like pressing Esc in its terminal, and what it runs in the background, such as an OpenCode run. A message it hadn't started to answer is taken back. Messages you sent meanwhile still come next. |
 | `/usage` | Context used, session cost, model and effort, the plan's limits, and what all sessions have cost so far, per person |
@@ -264,6 +276,7 @@ The router also:
 - copes with the machine losing its network. Replies that can't reach Telegram are held and go out once they can, marked with when they were written; a request whose turn failed because Claude couldn't be reached is picked up again by itself; and the owner gets a quiet note about an outage of 3 minutes or more.
 - keeps the bot listening: if the front desk's Telegram plugin stops, the router restarts the front desk within two minutes and tells the owner. Messages sent meanwhile arrive then.
 - keeps Claude Code current: it runs `claude update` every half hour and restarts each session still on an older version once it has been idle for 5 minutes, conversation included. The owner gets one message per update.
+- restarts itself onto what a system update replaced, once nobody is in the middle of anything: `assistant install` tells needrestart to leave the bot's services alone, as it restarted them right after unattended-upgrades, mid-request or not. A new kernel still needs a reboot.
 
 Button taps, what a reply quotes, reactions, formatted messages and a paired person's `/help` reach the router through a small patch to the Telegram plugin (`bin/patch-telegram-plugin`), which the front desk reapplies before every start, so plugin updates keep it. The same patch keeps the bot's Telegram connection with the front desk: another session that starts the plugin, such as a `claude mcp list` in `~/assistant`, gets its tools but doesn't poll.
 
@@ -275,13 +288,15 @@ The assistants browse with [agent-browser](https://github.com/vercel-labs/agent-
 takeover --session <agent-browser session> --for "Solve the CAPTCHA, then tap Done"
 ```
 
-The person gets a Telegram message with what to do and an **Open the browser** button. The page shows that browser live, and while they have it the browser takes the size of their screen, so it fills a phone or a laptop window 1:1; afterwards it goes back to its own. On a phone it fills the screen under a slim bar with the task and **Done**, and works like the site itself: they tap in it, drag to scroll, touch and hold to press and drag (a slider, a "press and hold" check) and pinch to zoom, and tapping a text box brings up their keyboard, which types into the browser as they go, autocorrect and any alphabet included. On a computer they click, hover and drag with the mouse, scroll with the wheel or trackpad, and type and paste straight into it once they've clicked in it. Then they tap **Done** (or **I can't do it**). The command waits until then, or until the link expires (`--minutes`, 15 by default, at most 60), edits the message to say how it ended, and exits: 0 for Done, 3 for I can't do it, 4 when the time ran out, 1 for anything else. The assistants run it in the background and carry on when it ends.
+The person gets a Telegram message with what to do and an **Open the browser** button. The page shows that browser live, and while they have it the browser takes the size of their screen, so it fills a phone or a laptop window 1:1; afterwards it goes back to its own. On a phone it fills the screen under a slim bar with the task and **Done**, and works like the site itself: they tap in it, drag to scroll, touch and hold to press and drag (a slider, a "press and hold" check) and pinch to zoom, and tapping a text box brings up their keyboard, which types into the browser as they go, autocorrect and any alphabet included; to paste, they tap the text box, then 📋, paste into the box that opens and tap **Type it**. On a computer they click, hover and drag with the mouse, scroll with the wheel or trackpad, and type and paste straight into it once they've clicked in it. Then they tap **Done** (or **I can't do it**). The command waits until then, or until the link expires (`--minutes`, 15 by default, at most 60), edits the message to say how it ended, and exits: 0 for Done, 3 for I can't do it, 4 when the time ran out, 1 for anything else. The assistants run it in the background and carry on when it ends.
+
+When the person asks to see what their assistant is doing, it can share its browser to watch instead: `takeover --session … --watch` sends a **Watch the browser** button to the same page, view only. The browser keeps its own size, the person's taps and keys never reach it, and the assistant carries on meanwhile; **Stop watching**, the time running out or a stop ends it.
 
 It needs `cloudflared`, which `assistant install` adds, and no Cloudflare account: each take-over opens a [quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), a random `trycloudflare.com` address that lasts only while it runs. The page shows whatever that browser shows, payment pages included, so every address is under a long random token, the page is only served over HTTPS, nothing about it is logged, and one browser is taken over by one person at a time. To try it on the machine without Telegram, `--print-link` prints the link instead of sending it. `--home` finds a session a plugin runs with its own `HOME`.
 
 ## Machine health
 
-Cron runs `assistant health sample` every 5 minutes (`assistant install` adds the line). Each sample reads how busy the CPU was since the last one, the load, memory and swap used, each disk, the uptime, the five programs using the most memory, the apps hosted in Podman (each pod with how many of its containers run and their memory), whether the router is running and whether each person's assistant is. A week of samples is kept in `~/assistant/state/health/`.
+Cron runs `assistant health sample` every 5 minutes (`assistant install` adds the line). Each sample reads how busy the CPU was since the last one, the load, memory and swap used, each disk, the uptime, the five programs using the most memory, the apps hosted in Podman (each pod with how many of its containers run and their memory), whether the router is running, whether each person's assistant is, and whether the plan's limits can be fetched. A week of samples is kept in `~/assistant/state/health/`.
 
 The owner gets a Telegram message when one of these goes wrong, and again when it's fine, never in between. The message has the numbers, and for CPU and memory the programs using the most memory, named by whose they are (`claude (ada)`, `Chrome, 34 processes`). The defaults:
 
@@ -294,6 +309,7 @@ The owner gets a Telegram message when one of these goes wrong, and again when i
 | The router (`assistant-watcher`) | not running, at once | running |
 | Telegram, when the router polls it itself | no answer to its polling for 2 samples | answered |
 | A person's assistant | no Claude Code in its tmux session for 2 samples, unless it was put to sleep while idle | running |
+| The plan's limits, where `claude-usage` has a login | the last fetch failed, tried once more, and the last one that worked is over an hour old | fetched |
 
 The gap between the two numbers keeps a value hovering at the line from sending a message every 5 minutes. To change any of them, add a `"health"` section to `~/assistant/config.json` with only what you change; the next sample uses it:
 
@@ -301,7 +317,7 @@ The gap between the two numbers keeps a value hovering at the line from sending 
 {"health": {"ram": {"at": 95, "clear": 85, "samples": 2}, "disk": {"at": 80, "critical": 90, "critical_clear": 85}}}
 ```
 
-The keys are `cpu`, `ram`, `swap` and `disk` (`at`, `clear`, `samples`, and for disks `critical`, `critical_clear`), `router`, `telegram` and `assistant` (`samples`). The alerts go out like `assistant notify`, straight through Telegram's Bot API, so the owner still hears when the router is what's down. A machine that's off can't say so: then the samples stop, and the control panel's Machine section says how old the last one is.
+The keys are `cpu`, `ram`, `swap` and `disk` (`at`, `clear`, `samples`, and for disks `critical`, `critical_clear`), `router`, `telegram`, `assistant` and `plan_limits` (`samples`). The alerts go out like `assistant notify`, straight through Telegram's Bot API, so the owner still hears when the router is what's down. A machine that's off can't say so: then the samples stop, and the control panel's Machine section says how old the last one is.
 
 In the control panel, the owner sees the machine with bars for CPU, memory, swap and each disk, a sparkline of the last 24 hours under CPU, memory and the fullest disk (touch it to read a time), the alerts standing, the router and each assistant, the uptime, the programs using the most memory, and, when the machine hosts apps in Podman, each one with whether it's up and its memory. On the machine:
 
@@ -319,8 +335,9 @@ assistant start|stop|restart    # front desk, every assistant and the router
 assistant start-users           # start any person's assistant that isn't running, unless it's asleep while idle
 assistant wake <name>           # start an assistant that was put to sleep while idle
 assistant notify [--user <name>] "text"         # a Telegram message to one person (default: the owner)
+assistant tell [--user <name>] --from "source" "what it is" < message   # a program's message, typed into that person's assistant
 assistant background [--user <name>] <pid> "what"   # a process an assistant runs in the background, for /stop to end
-assistant job [--user <name>] [--model <m>] [--deny <tools>] "instructions"   # a one-shot task whose answer goes to that person
+assistant job [--user <name>] [--now] [--model <m>] [--deny <tools>] "instructions"   # a one-shot task whose answer goes to that person
 assistant cron add|remove [--user <name>] …   # a person's job in the shared crontab, never touching anyone else's
 assistant health                # the machine now: CPU, memory, swap, disks, the router and each assistant
 assistant shared list           # plugins, skills and marketplaces: shared and per person
@@ -332,7 +349,7 @@ assistant addon list|enable|disable
 `assistant restart` stops every tmux session, so everyone's assistant restarts (each resumes its conversation). For a router change, restart only the router: `sudo systemctl restart assistant-watcher`. It routes the messages that arrived while it was down.
 
 - **Logs:** the router logs to `journalctl -u assistant-watcher`. When an assistant's turn looks stuck, or a message waits a minute for something on its screen that the router can't read, the router saves what that terminal showed in `state/screens/<name>/` (the last 20). Jobs log to `~/assistant/logs/jobs.log` (errors in `jobs.err`), and each run's outcome, cost and the start of its answer to `state/job-runs/<name>.jsonl` (each person's last 200, shown in the control panel's Activity); the shared sync logs to `logs/shared.log`, and the health samples to `logs/health.log` (only the alerts they sent, and errors).
-- **Scheduled jobs:** each assistant adds its own jobs with `assistant cron add` (lines running `assistant job --user <name> "…"`), each under a `# <name>:` comment and listed in that person's `~/workspaces/<name>/jobs.md`, and takes them out with `assistant cron remove`. Neither touches anyone else's lines, and each keeps the crontab as it was in `state/crontab/`. `assistant job` runs `claude -p` in the person's folder, at most one run of the same job at a time and for up to an hour, and sends its final answer unless that is exactly `NOTHING`, which makes "only tell me if…" jobs possible. `--model` runs a job on another model than the person's saved one, and `--deny` forbids tools outright (sending mail, say).
+- **Scheduled jobs:** each assistant adds its own jobs with `assistant cron add` (lines running `assistant job --user <name> "…"`), each under a `# <name>:` comment and listed in that person's `~/workspaces/<name>/jobs.md`, and takes them out with `assistant cron remove`. Neither touches anyone else's lines, and each keeps the crontab as it was in `state/crontab/`. `assistant job` runs `claude -p` in the person's folder, at most one run of the same job at a time and for up to an hour, and sends its final answer unless that is exactly `NOTHING`, which makes "only tell me if…" jobs possible. A job's messages wait for a pause: while the person and their assistant have written in the last 3 minutes, its first one waits until 3 quiet minutes have passed (15 at most), unless it's sent with `tg send --now` or `tg ask --now`, or the job runs with `assistant job --now`. `--model` runs a job on another model than the person's saved one, and `--deny` forbids tools outright (sending mail, say).
 - **Plugins, skills and marketplaces:** each assistant installs them only in its person's own `~/workspaces/<name>/.claude/`. Once everyone has the same one, `assistant shared sync` moves it to `~/.claude` and deletes the copies. If someone turns a shared one off for themselves, it moves back into everyone else's folder. When you add a person, everything shared moves back into the folders of the people who had it, so the newcomer starts with none of it. The owner gets a message for each move. The bot's `/plugin` and `/mcp` commands run with the `env` from the person's own `.claude/settings.json`, so a login kept there, such as their own GitHub login for a private marketplace, works for them too.
 
 ## What's not in this repo
@@ -357,7 +374,7 @@ To restore on a new machine, follow the setup above, put these back, and run `as
 cd ~/assistant && git pull && assistant install
 ```
 
-`assistant install` copies the systemd units and the assistants' rules again, and adds any cron line of its own that's missing; everything else is linked into the repo and follows it. Then restart what changed: `sudo systemctl restart assistant-watcher` for the router, `assistant restart` for everything, and `assistant relay deploy` after a change in `relay/`.
+`assistant install` copies the systemd units, needrestart's setting and the assistants' rules again, and adds any cron line of its own that's missing; everything else is linked into the repo and follows it. Then restart what changed: `sudo systemctl restart assistant-watcher` for the router, `assistant restart` for everything, and `assistant relay deploy` after a change in `relay/`.
 
 ## Development
 

@@ -80,10 +80,22 @@ def chat_of(person):
 def local_time(chat, when):
     """The time when (a Unix time) as "09:18" in the timezone of the person whose chat this is,
     or as "06:18 UTC" when they have none."""
+    local, utc = in_their_zone(chat, when)
+    return f"{local:%H:%M}{utc}"
+
+
+def local_day_and_time(chat, when):
+    """when (a Unix time) as "4 Dec 09:18", the same way as local_time."""
+    local, utc = in_their_zone(chat, when)
+    return f"{local.day} {local:%b %H:%M}{utc}"
+
+
+def in_their_zone(chat, when):
+    """when (a Unix time) as a datetime in the timezone of the person whose chat this is, and the
+    " UTC" to show after it when they have none."""
     person = by_chat(chat)
     try:
         zone = ZoneInfo(person.timezone if person else "UTC")
     except (ValueError, ZoneInfoNotFoundError):
         zone = ZoneInfo("UTC")
-    local = datetime.fromtimestamp(when, timezone.utc).astimezone(zone)
-    return local.strftime("%H:%M") + (" UTC" if str(zone) == "UTC" else "")
+    return datetime.fromtimestamp(when, timezone.utc).astimezone(zone), " UTC" if str(zone) == "UTC" else ""

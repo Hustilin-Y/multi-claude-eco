@@ -175,6 +175,31 @@ def test_a_sample_reads_the_whole_machine(health, monkeypatch):
     assert taken["ticks"] == [600, 2000] and taken["sessions"] == [] and taken["hosted"] == [] and taken["router"]
 
 
+def test_fetching_the_plans_limits_is_watched_where_claude_usage_has_a_login(health):
+    from multiclaude.router import usage
+    assert health.machine.plan_limits() is None
+
+    write_json(usage.PLAN_LOGIN, {})
+    write_json(usage.PLAN_CACHE, {})
+    usage.PLAN_FAILED.write_text("1796995582")
+
+    assert health.machine.plan_limits() == {"fetched": os.path.getmtime(usage.PLAN_CACHE), "failing": True}
+
+
+def test_a_failing_fetch_of_the_plans_limits_is_tried_once_more_before_it_counts(health):
+    from multiclaude.router import usage
+    write_json(usage.PLAN_LOGIN, {})
+    usage.PLAN_FAILED.parent.mkdir(parents=True)
+    usage.PLAN_FAILED.write_text("1796995582")
+    fetch = usage.PLAN_USAGE
+    os.makedirs(os.path.dirname(fetch))
+    with open(fetch, "w") as script:
+        script.write(f"#!/bin/sh\necho '{{}}' > {usage.PLAN_CACHE}\nrm {usage.PLAN_FAILED}\n")
+    os.chmod(fetch, 0o755)
+
+    assert health.machine.plan_limits()["failing"] is False
+
+
 # --- the samples kept ---
 
 def numbers(when, **shares):
@@ -310,6 +335,23 @@ def test_only_a_router_that_polls_telegram_itself_is_watched_for_it(health):
     assert health.machine.telegram_heard() is False
     assert "  Telegram                heard by the router" in health.status.machine_lines({**a_sample(), "telegram": True})
     assert not any("Telegram" in line for line in health.status.machine_lines(a_sample()))
+
+
+def fetching_plan_limits(fetched, failing):
+    return {**a_sample(), "plan_limits": {"fetched": fetched, "failing": failing}}
+
+
+def test_the_owner_hears_once_the_plans_limits_have_failed_to_fetch_for_an_hour(health):
+    failing = fetching_plan_limits(T0 - 3400, True)
+    told = changes_over(health, failing, failing, failing, fetching_plan_limits(T0 + 900, False))
+    assert [len(texts) for texts in told] == [0, 1, 0, 1]
+    assert told[1][0].startswith("📊 **The plan's limits can't be fetched.** The last one that worked was 1 h 2 min ago")
+    assert told[3][0].startswith("✅ **The plan's limits are fetched again.**")
+
+
+def test_old_plan_limits_alone_arent_an_alert_since_a_quiet_machine_fetches_none(health):
+    told = changes_over(health, fetching_plan_limits(T0 - 86400, False), a_sample())
+    assert told == [[], []]
 
 
 def test_an_assistant_alerts_once_it_has_been_missing_for_two_samples(health):
