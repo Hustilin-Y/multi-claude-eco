@@ -42,6 +42,7 @@ SWITCH_SCOPES = {False: " for this session", True: ", also after restarts"}
 MENU_BUTTON = "Panel"  # in place of the ☰ Menu button; the commands still show when you type /
 TABS_MAX = 4            # pages a person's entry can add as tabs, after Settings
 TAB_TITLE_MAX = 20
+SAVED = "Saved."  # the page shows it in its own language (relay/public/app/app.js)
 
 
 class Refused(Exception):
@@ -94,7 +95,19 @@ def valid_timezone(value):
     return str(value)
 
 
-SETTINGS = {"display": valid_display, "timezone": valid_timezone}
+LANGUAGES = ("en", "ru", "uk")  # the panel's own (relay/public/app/i18n.js)
+
+
+def valid_language(value):
+    """The panel's language, or "" to go back to the one Telegram says the person uses."""
+    if value in ("", None):
+        return ""
+    if value not in LANGUAGES:
+        raise ValueError(f"The panel has no language {value!r}.")
+    return value
+
+
+SETTINGS = {"display": valid_display, "timezone": valid_timezone, "language": valid_language}
 
 
 def addon_settings():
@@ -105,8 +118,9 @@ def addon_settings():
 # --- what the page shows ---
 
 def person_part(person):
-    """Their settings, the add-ins' as they are in their users.json entry (None when not set)."""
-    return {"display": person.display, "timezone": person.timezone,
+    """Their settings, the add-ins' as they are in their users.json entry (None when not set), and
+    the panel's language (None: the one Telegram says)."""
+    return {"display": person.display, "timezone": person.timezone, "language": person.get("language"),
             **{field: person.get(field) for field in addon_settings()}}
 
 
@@ -282,7 +296,7 @@ class Panel:
             registry.update(user.name, field, value)
         except (KeyError, OSError, ValueError) as e:
             raise Refused(f"Couldn't save it: {e}") from None
-        return "Saved."
+        return SAVED
 
     def switch_model(self, user, args):
         """Like /model <target>, or with keep like /model <target> default."""
