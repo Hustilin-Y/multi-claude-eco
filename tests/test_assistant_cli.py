@@ -292,6 +292,23 @@ def test_a_job_with_nothing_to_say_sends_nothing(home):
     assert home.sent() == []
 
 
+@pytest.mark.parametrize("answer", [
+    "Today's plan and checklist are both sent, so there's nothing more to send.\n\nNOTHING",
+    "Nothing new.\n**NOTHING**\n",
+    "  NOTHING.  ",
+])
+def test_a_job_whose_answer_ends_on_nothing_sends_nothing(home, answer):
+    home.fake.on(["-p"], stdout=job_answer(answer))
+    home.run("job", "--user", "alice", "anything new?")
+    assert home.sent() == []
+
+
+def test_a_job_that_only_mentions_nothing_is_still_sent(home):
+    home.fake.on(["-p"], stdout=job_answer("You have NOTHING due today, enjoy."))
+    home.run("job", "--user", "alice", "anything new?")
+    assert home.sent() == ["You have NOTHING due today, enjoy."]
+
+
 def test_a_failed_job_says_so(home):
     home.fake.on(["-p"], rc=1)
     home.run("job", "--user", "alice", "do it")

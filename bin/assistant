@@ -502,7 +502,9 @@ cmd_job() {
   if [ "$status" -ne 0 ]; then
     outcome=failed preview=$(failure_reason "$status" "$answer")
     answer="Scheduled job failed: $title (details in ~/assistant/logs/jobs.err)"
-  elif [ -z "$answer" ] || [ "$answer" = "NOTHING" ]; then
+  elif [ -z "$answer" ] || [ "$(last_line_bare "$answer")" = "NOTHING" ]; then
+    # Ending on a line of its own that is NOTHING counts too: a model sometimes explains itself first
+    # ("Both are already sent.\n\nNOTHING"), and that note isn't meant for the person. jobs.log keeps it.
     outcome=nothing
   else
     outcome=sent preview=$answer
@@ -518,6 +520,11 @@ cmd_job() {
 
 # Why a job failed, for its run's record: Claude Code's own error (its JSON result's text), else
 # how it ended.
+# The last non-blank line of a job's answer, without spaces or Markdown marks (*, _, `) or a full stop.
+last_line_bare() {
+  printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }' | tr -d ' \t\r*_`.'
+}
+
 failure_reason() {
   local status=$1 said=$2
   if [ -n "$said" ]; then printf '%s' "$said"
