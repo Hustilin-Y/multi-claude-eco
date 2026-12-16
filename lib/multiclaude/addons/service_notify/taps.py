@@ -2,6 +2,7 @@
 never reach an assistant: each becomes a press queued for the service, which takes it with a
 long-poll. And what the router does by itself: take the buttons off a message past its expiry,
 and drop a press the service didn't take within 2 minutes, telling the owner nothing was done."""
+import os
 import threading
 import traceback
 
@@ -12,8 +13,11 @@ from multiclaude.log import log
 EXPIRED = "⌛ Expired: nothing was done."
 EXPIRED_AFTER_USE = "⌛ Expired."  # buttons that stay may have been pressed before, so "nothing" would be wrong
 MISSED = "⚠️ {service} didn't pick this up in time: nothing was done."
+LOST = "⚠️ This couldn't be passed on to {service}: nothing was done."
+RETRY_FIRST, RETRY_MOST = 10, 3600  # seconds before trying again a take-off Telegram refused, doubling
 _WAKES = {}
 _WAKES_LOCK = threading.Lock()
+_retries = {}  # (chat, message id) -> (tries, when to try next, the expiry they were for): failed take-offs
 
 
 def wake(service):
@@ -67,7 +71,7 @@ def press_from_app(user, service, message_id, index, now):
     """A press on button index of service's message message_id, made in the Mini App by user (a router
     add-in calls this for the person whose page asked, never for anyone else). The same checks as a
     tap, under the message's lock, and the Telegram message shows it. None when queued, else why not:
-    "unknown", "other_service", "no_button", "answered" or "expired". The button ids stay here."""
+    "unknown", "other_service", "no_button", "answered", "expired" or "lost" (it couldn't be queued). The button ids stay here."""
     chat, msg_id = str(user.chat_id), int(message_id)
     with messages.MESSAGE_LOCKS[(chat, msg_id)]:
         reason, _ = queue_press(user, chat, msg_id, lambda kept: int(index), now, "miniapp", service)
@@ -103,10 +107,19 @@ def queue_press(user, chat, msg_id, pick, now, via, expected=None):
         expire(chat, msg_id, kept)
         return "expired", service
     button = buttons[n]
-    store.Service(service).add_press({"chat": chat, "message_id": msg_id, "button_id": button["id"],
-                                      "label": button["text"], "by": user.name, "at": now, "via": via}, now)
-    if once:
+    if once:  # answered first: if keeping that fails, no press goes, rather than one a second tap repeats
         mark(chat, msg_id, kept, n)
+    try:
+        store.Service(service).add_press({"chat": chat, "message_id": msg_id, "button_id": button["id"],
+                                          "label": button["text"], "by": user.name, "at": now, "via": via}, now)
+    except Exception:
+        log(f"{user.name}: a press on {service}'s message {msg_id} couldn't be queued:\n{traceback.format_exc().rstrip()}")
+        try:
+            note_on(chat, msg_id, kept, LOST.format(service=service))
+        except messages.Refused as e:
+            log(f"{user.name}: can't say so on {service}'s message {msg_id}: {e}")
+        return "lost", service
+    if once:
         shown = pending(button["text"]) + (" (Mini App)" if via == "miniapp" else "")
         try:
             messages.take_buttons_off(chat, msg_id, shown)
@@ -124,6 +137,15 @@ def expire(chat, msg_id, kept):
     mark(chat, msg_id, kept, "expired")
 
 
+def note_on(chat, msg_id, kept, note):
+    """Add note under a kept message's text, keeping its buttons while they still take presses."""
+    if kept.get("once", True) or kept.get("answer") == "expired":
+        messages.take_buttons_off(chat, msg_id, note)
+        return
+    messages.call("editMessageText", chat_id=chat, message_id=msg_id, rich_message=messages.shown(kept, note),
+                  reply_markup=messages.keyboard(kept.get("buttons") or [], kept.get("gen", 0)))
+
+
 def notify(service):
     condition = wake(service)
     with condition:
@@ -132,20 +154,35 @@ def notify(service):
 
 def sweep(now):
     """Take the buttons off expired messages, and drop the presses no service took in time."""
-    for chat, msg_id in store.live_due(now):
+    due = store.live_due(now)
+    for gone in _retries.keys() - set(due):
+        del _retries[gone]
+    for chat, msg_id in due:
+        tries, next_try, expired_at = _retries.get((chat, msg_id), (0, 0, None))
+        expires = (messages.read_kept(chat, msg_id) or {}).get("expires")
+        if expired_at != expires:  # new buttons since the last refusal: their take-off waits afresh
+            tries, next_try = 0, 0
+        if now < next_try:
+            continue
+        keep_fresh(chat, msg_id)
         try:
             with messages.MESSAGE_LOCKS[(chat, msg_id)]:
                 kept = messages.read_kept(chat, msg_id)
                 if not kept:
                     store.live_remove(chat, msg_id)
                 elif kept.get("expires", 0) >= now:
+                    _retries.pop((chat, msg_id), None)
                     continue  # given new buttons meanwhile
                 elif kept.get("answer") is None or not kept.get("once", True) and kept.get("answer") != "expired":
                     expire(chat, msg_id, kept)
                 else:  # pressed (or expired) already, but its buttons' edit didn't go through
                     messages.take_keyboard_off(chat, msg_id)
         except messages.Refused as e:
-            log(f"service-notify: message {msg_id}'s buttons stay for the next sweep: {e}")
+            wait = min(RETRY_MOST, RETRY_FIRST * 2 ** tries)
+            _retries[(chat, msg_id)] = (tries + 1, now + wait, expires)
+            log(f"service-notify: message {msg_id}'s buttons stay; tried again in {wait} s: {e}")
+        else:
+            _retries.pop((chat, msg_id), None)
     for service in services():
         for press in store.Service(service).drop_stale(now):
             chat, msg_id = press.get("chat"), press.get("message_id")
@@ -154,13 +191,18 @@ def sweep(now):
                 kept = messages.read_kept(chat, msg_id)
                 if not kept:
                     continue
-                rows = [] if kept.get("once", True) or kept.get("answer") == "expired" else kept.get("buttons") or []
                 try:
-                    messages.call("editMessageText", chat_id=chat, message_id=msg_id,
-                                  rich_message=messages.shown(kept, MISSED.format(service=service)),
-                                  reply_markup=messages.keyboard(rows, kept.get("gen", 0)))
+                    note_on(chat, msg_id, kept, MISSED.format(service=service))
                 except messages.Refused as e:
                     log(f"service {service}: can't tell the owner a press on message {msg_id} was dropped: {e}")
+
+
+def keep_fresh(chat, msg_id):
+    """Touch a live message's kept file: the month-old clean-up must never take one whose buttons may show."""
+    try:
+        os.utime(messages.kept_path(chat, msg_id))
+    except OSError:
+        pass
 
 
 def services():
