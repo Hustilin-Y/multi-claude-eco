@@ -11,13 +11,13 @@ What an assistant ($ASSISTANT_USER) sends into another person's chat is stamped 
 name and ends with a footer saying whose it is: that person's answer goes to this assistant, not
 to their own (crosschat.py).
 
-  tg send [--reply-to ID] [--file PATH]... [--copy TEXT]... [--separate] [--sound] [TEXT]
+  tg send [--reply-to ID] [--file PATH]... [--copy TEXT]... [--separate] [--sound] [--now] [TEXT]
                                                     TEXT from stdin if omitted; files go below it,
                                                     in the same message; prints message_id. With
                                                     --separate, each file follows as a plain message
                                                     of its own, which forwards alone; prints each id.
                                                     With --sound, it notifies even in quiet hours
-  tg ask QUESTION OPTION...                         question with one button per option; prints message_id
+  tg ask [--now] QUESTION OPTION...                 question with one button per option; prints message_id
   tg checklist TITLE ITEM...                        a list with one button per item, which a tap ticks ✅
                                                     or unticks ☐ (the router does it); prints message_id
   tg checked MESSAGE_ID                             a checklist's items as "- [x] item" / "- [ ] item"
@@ -31,6 +31,11 @@ to their own (crosschat.py).
 When Telegram can't be reached (the VM is offline), send (and an add-in's command that sends)
 holds the message instead and exits with 75: it goes out by itself, in order, once Telegram can
 be reached again.
+
+A scheduled job's first message (send, ask, checklist) waits for a pause in the person's talk with
+their assistant: until neither has written for 3 minutes, 15 minutes at most (talking.py). --now
+sends one that can't wait, such as a leave-now alert; so does every message of a job run with
+`assistant job --now`.
 """
 import os
 import sys
@@ -39,7 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
-from multiclaude import addons, crosschat, jsonfile, paths, questions, users  # noqa: E402
+from multiclaude import addons, crosschat, jsonfile, paths, questions, talking, users  # noqa: E402
 from multiclaude.telegram import (COPY_BUTTONS_MAX, COPY_TEXT_MAX, RICH_LIMIT, BotApi, ChatHistory,  # noqa: E402
                                   TelegramError, copy_buttons, send_or_hold, split_text, without_highlights)
 
@@ -56,12 +61,15 @@ class Usage(Exception):
 
 
 class Tg:
-    def __init__(self, chat, writer=None):
+    def __init__(self, chat, writer=None, speaker=talking.SCRIPT, urgent=False):
         self.chat = chat
         self.writer = writer  # whose assistant sends, when chat is another person's (crosschat.writer_into)
+        self.speaker = speaker  # who sends (talking.speaker)
         self.api = BotApi(timeout=API_TIMEOUT)
         self.held = 0  # messages held because Telegram couldn't be reached
         self.sound = False  # notify even in the person's quiet hours (tg send --sound)
+        self.urgent = urgent  # a job's message that can't wait for a pause (--now, assistant job --now)
+        self.paused = False  # a job's wait for a pause is over, for every message after its first
 
     def need_chat(self):
         if not self.chat:
@@ -81,6 +89,15 @@ class Tg:
         ChatHistory(self.chat).remember(result["message_id"], by=self.by)
         print(result["message_id"], flush=True)
 
+    def start_message(self):
+        """Before each new message: the live assistant's marks the chat as talking; a scheduled
+        job's first waits for a pause in that talk, unless it's urgent."""
+        if self.speaker == talking.LIVE:
+            talking.mark(self.chat)
+        elif self.speaker == talking.JOB and not (self.urgent or self.paused):
+            talking.wait_for_pause(self.chat)
+            self.paused = True
+
     def posted(self, result):
         """What send_or_hold gave back: a sent message, or None for one held until Telegram can be reached."""
         if result is None:
@@ -89,9 +106,10 @@ class Tg:
             self.sent(result)
 
     def send(self, args):
-        options = take_options(args, ("--reply-to", "--file", "--copy"), switches=("--separate", "--sound"))
+        options = take_options(args, ("--reply-to", "--file", "--copy"), switches=("--separate", "--sound", "--now"))
         reply_to = options["--reply-to"][-1] if options["--reply-to"] else None
         self.sound = options["--sound"]
+        self.urgent = self.urgent or options["--now"]
         files, copy = options["--file"], copyable(options["--copy"])
         missing = [f for f in files if not os.path.isfile(f)]
         if missing:
@@ -117,6 +135,7 @@ class Tg:
         disable_notification wins over quiet hours, so --sound asks for a notification outright."""
         if self.sound:
             params["disable_notification"] = False
+        self.start_message()
         self.posted(send_or_hold(self.api, method, files=files, by=self.by, chat_id=self.chat, **params))
 
     def send_rich(self, markdown, files=(), reply_to=None, copy=()):
@@ -145,14 +164,16 @@ class Tg:
             reply_to, copy = None, ()
 
     def ask(self, args):
+        self.urgent = self.urgent or take_options(args, (), switches=("--now",))["--now"]
         if len(args) < 3:
-            raise Usage("tg ask QUESTION OPTION OPTION...")
+            raise Usage("tg ask [--now] QUESTION OPTION OPTION...")
         question, options = without_highlights(args[0]), args[1:]
         if len(options) > MAX_OPTIONS:
             raise TelegramError(f"tg ask: at most {MAX_OPTIONS} options")
         if len(question) > RICH_LIMIT:
             raise TelegramError("tg ask: the question is too long; send the details first with tg send")
         self.need_chat()
+        self.start_message()
         result = self.api.call("sendRichMessage", chat_id=self.chat, rich_message={"markdown": self.signed(question)},
                                reply_markup=questions.option_buttons(options))
         self.sent(result)
@@ -175,6 +196,7 @@ class Tg:
         if len(title) > RICH_LIMIT:
             raise TelegramError("tg checklist: the title is too long; send the details first with tg send")
         self.need_chat()
+        self.start_message()
         result = self.api.call("sendRichMessage", chat_id=self.chat, rich_message={"markdown": self.signed(title)},
                                reply_markup=questions.checklist_buttons(items, set()))
         self.sent(result)
@@ -196,9 +218,17 @@ class Tg:
     def edit(self, args):
         message_id, args = args[:1], args[1:]
         copy = copyable(take_options(args, ("--copy",))["--copy"])
-        if not message_id or not args:
+        if not message_id or not args or not message_id[0].isdigit():
             raise Usage("tg edit MESSAGE_ID [--copy TEXT]... TEXT")
         self.need_chat()
+        kept_path = paths.ASKS / str(self.chat) / f"{message_id[0]}.json"
+        kept = jsonfile.read_json(kept_path, None)
+        if kept_path.exists() and not isinstance(kept, dict):  # kept, but whose it is can't be told: nobody's
+            raise TelegramError(f"message {message_id[0]} is a kept question that can't be read; tg doesn't edit it")
+        kind = (kept or {}).get("kind")
+        if kind not in (None, questions.CHECKLIST):  # the router's own question, or an add-in's (a service's)
+            raise TelegramError(f"message {message_id[0]} is a {kind} question with buttons that aren't tg's; "
+                                "tg doesn't edit it")
         markdown = without_highlights(" ".join(args))
         if self.by and ChatHistory(self.chat).sent_by(message_id[0]) == self.by:
             markdown = self.signed(markdown)
@@ -290,7 +320,8 @@ def main(args):
     if not args or args[0] not in available:
         print(usage(available))
         return 2
-    tg = Tg(chat, crosschat.writer_into(chat, os.environ.get("ASSISTANT_USER")))
+    tg = Tg(chat, crosschat.writer_into(chat, os.environ.get("ASSISTANT_USER")), talking.speaker(os.environ),
+             talking.cant_wait(os.environ))
     try:
         available[args[0]](tg, args[1:])
     except (Usage, ValueError) as e:

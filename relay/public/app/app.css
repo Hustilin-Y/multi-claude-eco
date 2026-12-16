@@ -127,6 +127,19 @@ button.row:active { background: var(--separator); }
 }
 .segmented button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
 
+/* Settings and the pages a person's entry adds; a page fills the rest of the screen, at any width. */
+.tabs .segmented { margin: 0; background: var(--card); }
+body.paged main {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: none;
+  height: var(--tg-viewport-stable-height, 100vh);
+  padding-bottom: calc(12px + var(--tg-safe-area-inset-bottom, 0px));
+}
+.page { flex: 1; min-height: 0; margin-top: 10px; }
+.page iframe { display: block; width: 100%; height: 100%; border: 0; border-radius: 12px; background: var(--card); }
+
 .switch {
   appearance: none;
   -webkit-appearance: none;

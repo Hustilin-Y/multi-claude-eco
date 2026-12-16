@@ -4,8 +4,9 @@ a level or back to fine, never while it stays put. A share goes up after `sample
 at or over its `at` (or `critical`), and goes down at once, but only under its `clear` (or
 `critical_clear`), so a value hovering at a line doesn't flap. The router and each person's
 assistant are high while they aren't running; an assistant put to sleep while idle (asleep.py)
-isn't down. The owner may change any of DEFAULTS under "health"
-in config.json: {"health": {"ram": {"at": 95, "samples": 2}}}."""
+isn't down. Fetching the plan's limits is high while it fails and the limits are over an hour old.
+The owner may change any of DEFAULTS under "health" in config.json:
+{"health": {"ram": {"at": 95, "samples": 2}}}."""
 from dataclasses import asdict, dataclass, replace
 from typing import NamedTuple
 
@@ -23,8 +24,10 @@ DEFAULTS = {
     "router": {"samples": 1},
     "telegram": {"samples": 2},
     "assistant": {"samples": 2},
+    "plan_limits": {"samples": 1},
 }
 LEVELS = ("fine", "high", "critical")
+PLAN_LIMITS_OLD = 60 * 60  # seconds: limits this old, with fetching them failing, are worth telling the owner
 
 
 def settings():
@@ -110,12 +113,14 @@ def standing_alerts(sample, standings, settings):
 
 
 def rules(sample, settings):
-    """The rules for a sample: CPU, RAM, swap, each of its disks, the router and each person's assistant."""
+    """The rules for a sample: CPU, RAM, swap, each of its disks, the router, each person's assistant and
+    fetching the plan's limits."""
     return [Cpu(settings["cpu"]), Ram(settings["ram"]), Swap(settings["swap"]),
             *(Disk(disk["mount"], settings["disk"]) for disk in sample["disks"]),
             Router(settings["router"]),
             *([Telegram(settings["telegram"])] if "telegram" in sample else []),
-            *(Assistant(session["name"], session["display"], settings["assistant"]) for session in sample["sessions"])]
+            *(Assistant(session["name"], session["display"], settings["assistant"]) for session in sample["sessions"]),
+            *([PlanLimits(settings["plan_limits"])] if "plan_limits" in sample else [])]
 
 
 # --- the rules: each says what level a sample asks for, and what the owner is told ---
@@ -309,3 +314,31 @@ class Assistant(Outage):
 
     def headline(self, sample):
         return f"{self.display}'s assistant isn't running"
+
+
+class PlanLimits(Outage):
+    """Fetching the plan's limits, where claude-usage has a login: down while the last fetch failed and
+    the last one that worked is over PLAN_LIMITS_OLD ago, so /usage, the panel and the limit warnings
+    show old numbers."""
+    key = "plan_limits"
+
+    def age(self, sample):
+        fetched = sample["plan_limits"]["fetched"]
+        return None if fetched is None else sample["time"] - fetched
+
+    def down(self, sample):
+        age = self.age(sample)
+        return sample["plan_limits"]["failing"] and (age is None or age > PLAN_LIMITS_OLD)
+
+    def alert(self, sample, level):
+        age = self.age(sample)
+        last = "No fetch has worked yet" if age is None else f"The last one that worked was {duration(age)} ago"
+        return (f"📊 **The plan's limits can't be fetched.** {last}, so /usage, the control panel and the limit "
+                "warnings show old numbers. `claude-usage` says why; when its login has expired, sign in again "
+                "with `claude-usage login` (the README's Plan limits).")
+
+    def all_clear(self, sample):
+        return "✅ **The plan's limits are fetched again.** /usage, the control panel and the limit warnings are up to date."
+
+    def headline(self, sample):
+        return "The plan's limits can't be fetched"

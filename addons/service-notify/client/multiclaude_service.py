@@ -10,7 +10,7 @@ into your service.
                    expires_in=600, dedupe="confirm:job42")
     for press in svc.presses():          # long-polls forever; each press comes once
         if press["button_id"] == "print:7f3a":
-            svc.edit(press["message_id"], "✅ Printing plate 1")
+            svc.edit(press["message_id"], "✅ Printing plate 1", to=press["by"])
 
 A connection that fails (the router restarting) is tried again, waiting 1, 2, 4… seconds; a 429
 waits as long as it says, once; anything else the API refuses raises ServiceError. A send carries a
@@ -19,6 +19,7 @@ import base64
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -67,7 +68,7 @@ class Service:
                 body[key] = value
         return self.call("POST", "/v1/messages", body)["message_id"]
 
-    def edit(self, message_id, text=None, buttons=UNCHANGED, expires_in=None):
+    def edit(self, message_id, text=None, buttons=UNCHANGED, expires_in=None, to=None):
         """Change a message this service sent: its text, its buttons ([] takes them off, new ones
         make it pressable again), or how long they work."""
         body = {}
@@ -77,11 +78,15 @@ class Service:
             body["buttons"] = rows_of(buttons or [])
         if expires_in is not None:
             body["expires_in"] = expires_in
+        if to is not None:
+            body["to"] = to  # whose chat, when two of its messages have this id
         return self.call("PATCH", f"/v1/messages/{int(message_id)}", body)["message_id"]
 
-    def delete(self, message_id):
-        """Delete a message this service sent (Telegram allows it for 48 hours)."""
-        return self.call("DELETE", f"/v1/messages/{int(message_id)}")["message_id"]
+    def delete(self, message_id, to=None):
+        """Delete a message this service sent (Telegram allows it for 48 hours); to: whose chat, when two
+        of its messages have this id (a press's "by")."""
+        query = f"?to={urllib.parse.quote(to)}" if to is not None else ""
+        return self.call("DELETE", f"/v1/messages/{int(message_id)}{query}")["message_id"]
 
     # --- presses ---
 

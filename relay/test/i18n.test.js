@@ -64,14 +64,39 @@ test("a string missing in the table reads as its key, never as nothing", () => {
   assert.equal(t("no.such.key"), "no.such.key");
 });
 
-test("the panel's page holds no sentence of its own: its words are all in the table", async () => {
+const NAMES = /^(Telegram|Mini|SVG|Claude|Opus|Sonnet|Haiku|Fable|Saved\.)$/;  // names, and the router's own "Saved."
+const SMALL_WORDS = /\b(a|an|the|of|in|on|to|is|it|it's|its|and|or|by|for|from|with|only|when|they|this|that|no|not|yet|ago|as)\b/i;
+
+/* The string literals of a script, comments left out, with what a template fills in blanked. */
+function literals(code) {
+  const bare = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
+    .replace(/new Error\((["'`])[^\n]*?\1\)/g, "");  // an error's text is for developers, never shown
+  return [...bare.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)]
+    .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\$\{[^}]*\}/g, " ").trim());
+}
+
+/* Reads as English: a capitalised word ("Settings"), or words with a small one among them or ending a sentence. */
+export function english(text) {
+  if (NAMES.test(text)) return false;
+  const phrase = /[a-z]{2,}[ ,]+[a-z]/i.test(text);
+  return /^[A-Z][a-z]+\b/.test(text) || phrase && (SMALL_WORDS.test(text) || /[.…!?]$/.test(text));
+}
+
+test("the English detector catches words, phrases and sentences, and lets code be", () => {
+  for (const text of ["Settings", "Delete old messages", "not known yet", "When it's on, they go…", "⚠️ The last sample is old", "'s next reply."]) {
+    assert.ok(english(text), text);
+  }
+  for (const text of ["row stack", "label muted", "input.field, textarea, select", "en-CA", "Opus", "2-digit", "ask:0"]) {
+    assert.ok(!english(text), text);
+  }
+});
+
+test("the panel's scripts hold no words of their own: they're all in the table", async () => {
   const { readFile } = await import("node:fs/promises");
-  const page = await readFile(new URL("../public/app/app.js", import.meta.url), "utf8");
-  const code = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-  // A literal that starts like an English sentence or phrase: "Delete this job…", `Now ${…}`.
-  const english = [...code.matchAll(/(["'`])([A-Z][a-z]+[ ,][^"'`\n]*)\1/g)].map((m) => m[2])
-    .filter((text) => !/^(Telegram|Mini|SVG)\b/.test(text));
-  assert.deepEqual(english, []);
+  for (const name of ["app.js", "format.js", "tabs.js"]) {
+    const code = await readFile(new URL(`../public/app/${name}`, import.meta.url), "utf8");
+    assert.deepEqual(literals(code).filter(english), [], name);
+  }
   const html = await readFile(new URL("../public/app/index.html", import.meta.url), "utf8");
   assert.ok(!/>[A-Z][a-z]+ [a-z]/.test(html.replace(/<!--[\s\S]*?-->/g, "")), "index.html has a sentence of its own");
 });

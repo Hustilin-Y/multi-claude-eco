@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from conftest import nowhere
+from conftest import nowhere, write_json
 
 
 def test_paths_follow_the_environment(lib, tmp_path):
@@ -72,10 +72,30 @@ def test_chat_history_keeps_what_it_is_told_to_keep_with_its_time(lib):
     now = int(time.time())
     history.path.write_text(f"1 {now - 3 * 86400}\n2 {now - 60}\n3 {now - 30}\nbad\n2 {now - 10}\n")
 
-    assert history.take_deletable(keep={3}) == [2]
+    assert history.take(keep={3}) == telegram.Taken(deletable=[2], too_old=[now - 3 * 86400], left=1)
     assert history.path.read_text() == f"3 {now - 30}\n"
     history.remember(4)
     assert [int(line.split()[0]) for line in history.path.read_text().splitlines()] == [3, 4]
+
+
+def test_take_leaves_the_messages_sent_since_a_time_recorded(lib):
+    from multiclaude import telegram
+    history = telegram.ChatHistory("100")
+    telegram.MESSAGES.mkdir(parents=True)
+    now = int(time.time())
+    history.path.write_text(f"1 {now - 3 * 86400}\n2 {now - 47 * 3600}\n3 {now - 60}\n")
+
+    assert history.take(sent_before=now - 3600) == telegram.Taken(deletable=[2], too_old=[now - 3 * 86400], left=1)
+    assert history.path.read_text() == f"3 {now - 60}\n"
+
+
+def test_a_day_and_time_are_shown_in_the_persons_own_timezone(lib):
+    from multiclaude import users
+    write_json(lib.paths.USERS, {"alice": {"telegram_id": "1", "timezone": "Europe/Athens"}, "bob": {"telegram_id": "2"}})
+    when = datetime(2026, 12, 4, 14, 20, tzinfo=timezone.utc).timestamp()
+
+    assert users.local_day_and_time("1", when) == "4 Dec 16:20"
+    assert users.local_day_and_time("2", when) == "4 Dec 14:20 UTC"
 
 
 def test_a_stamp_says_whose_assistant_a_message_is_with(lib):
@@ -108,7 +128,7 @@ def test_clear_leaves_the_stamps_be(lib):
     history = telegram.ChatHistory("101")
     history.remember(812, by="alice")
 
-    assert history.take_deletable() == [812]
+    assert history.take().deletable == [812]
     assert history.path.read_text() == "" and history.sent_by(812) == "alice"
 
 
@@ -257,7 +277,7 @@ def test_held_messages_go_out_in_order_with_their_files_and_say_when_they_were_w
     assert files == {"file0": ("shot.png", b"png")}
     assert json.loads(prompt["rich_message"]) == {"blocks": [{"type": "paragraph", "text": ["now"]}]}
     assert not outbox.waiting() and list(outbox.dir.iterdir()) == []
-    assert telegram.ChatHistory("100").take_deletable() == [501, 502]
+    assert telegram.ChatHistory("100").take().deletable == [501, 502]
 
 
 def test_a_held_message_is_stamped_once_it_goes_out(outbox, bot_api):

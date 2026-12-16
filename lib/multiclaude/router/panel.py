@@ -40,6 +40,9 @@ SWITCHED = {True: "on", False: "off"}
 OFFER = "⚙️ **Control panel**: your settings, scheduled jobs, MCP servers, plugins and usage."
 SWITCH_SCOPES = {False: " for this session", True: ", also after restarts"}
 MENU_BUTTON = "Panel"  # in place of the ☰ Menu button; the commands still show when you type /
+TABS_MAX = 4            # pages a person's entry can add as tabs, after Settings
+TAB_TITLE_MAX = 20
+SAVED = "Saved."  # the page shows it in its own language (relay/public/app/app.js)
 
 
 class Refused(Exception):
@@ -121,6 +124,22 @@ def person_part(person):
             **{field: person.get(field) for field in addon_settings()}}
 
 
+def tabs_part(person):
+    """The pages their users.json entry adds to the panel as tabs ("panel_tabs": [{"title", "url"}]),
+    each a short title and an https address; any other is left out."""
+    tabs = person.get("panel_tabs")
+    if not isinstance(tabs, list):
+        return []
+    return [{"title": tab["title"].strip(), "url": tab["url"]} for tab in tabs if valid_tab(tab)][:TABS_MAX]
+
+
+def valid_tab(tab):
+    if not isinstance(tab, dict) or not isinstance(tab.get("title"), str) or not isinstance(tab.get("url"), str):
+        return False
+    address = urllib.parse.urlsplit(tab["url"])
+    return 0 < len(tab["title"].strip()) <= TAB_TITLE_MAX and address.scheme == "https" and bool(address.hostname)
+
+
 def alias(model):
     """The model's name in /model: opus for "Opus 5.5", "opus[1m]" or "claude-opus-5-5"; None for none."""
     return next((m for m in switching.MODELS if m in (model or "").lower()), None)
@@ -142,7 +161,8 @@ def usage_part(status):
     limits, _ = usage.plan_limits()
     return {"context": {"used": used, "size": size, "percent": percent} if size else None,
             "cost": (status.get("cost") or {}).get("total_cost_usd"),
-            "plan": [{"label": label, "used": used, "resets": resets} for label, used, resets in limits]}
+            "plan": [{"label": label, "used": used, "resets": resets} for label, used, resets in limits],
+            "plan_as_of": usage.plan_stale_as_of()}
 
 
 def jobs_part(jobs, now):
@@ -191,10 +211,12 @@ def machine_part():
 
 def fingerprint(snapshot):
     """What has to change for a snapshot to go to the relay again: anything, but usage only in steps
-    of USAGE_STEP percent and whole dollars, and reset times only to the minute."""
+    of USAGE_STEP percent and whole dollars, and reset times only to the minute. How old stale limits
+    are changes only with a fetch, so it counts as it is."""
     used = snapshot["usage"]
     stepped = {"context": step((used["context"] or {}).get("percent")), "cost": int(used["cost"] or 0),
-               "plan": [(p["label"], step(p["used"]), int((p["resets"] or 0) // 60)) for p in used["plan"]]}
+               "plan": [(p["label"], step(p["used"]), int((p["resets"] or 0) // 60)) for p in used["plan"]],
+               "plan_as_of": used["plan_as_of"]}
     return hashlib.sha256(json.dumps({**snapshot, "usage": stepped}, sort_keys=True).encode()).hexdigest()
 
 
@@ -274,7 +296,7 @@ class Panel:
             registry.update(user.name, field, value)
         except (KeyError, OSError, ValueError) as e:
             raise Refused(f"Couldn't save it: {e}") from None
-        return "Saved."
+        return SAVED
 
     def switch_model(self, user, args):
         """Like /model <target>, or with keep like /model <target> default."""
@@ -426,7 +448,7 @@ class Panel:
         person, entry = load_person(user.name), registry.load_users()[user.name]
         jobs = cronjobs.jobs_now(user.name)
         return {"answer": self.answers.get(user.name), "bot": bot.name(), "addons": list(addons.names()),
-                "person": person_part(entry), "claude": claude_part(user, status),
+                "person": person_part(entry), "tabs": tabs_part(entry), "claude": claude_part(user, status),
                 "usage": usage_part(status), "jobs": jobs_part(jobs, now),
                 "activity": activity_part(user.name, jobs, entry.timezone, now),
                 "mcp": {"checked": checked, "checking": user.name in self.checking, "servers": servers},

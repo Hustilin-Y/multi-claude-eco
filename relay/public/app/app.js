@@ -5,9 +5,10 @@
  * tap it reads again, and the relay holds that read until the VM puts the snapshot with the answer.
  * Its words are in i18n.js, in the language the person chose in Profile or else Telegram's.
  */
-import { duration, moment, outcomeOf, runFacts, size, tallyText } from "./format.js";
+import { duration, limitDetail, moment, outcomeOf, runFacts, size, tallyText } from "./format.js";
 import { LANGUAGES, fromTelegram, has, lang, locale, setLang, t } from "./i18n.js";
 import { heightOf, peak, sparklinePath, stepAt, stepEnd } from "./sparkline.js";
+import { pageAddress, SETTINGS, shownTab } from "./tabs.js";
 
 const tg = window.Telegram?.WebApp;
 
@@ -22,6 +23,7 @@ const RUNS_FIRST = 10;           // job runs listed before "Show older runs"
 const MODEL_NAMES = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable" };
 const KEEP_KEY = "keep-switches";  // this phone's Keep after restarts switch, in localStorage
 const LANGUAGE_KEY = "language";   // the language last chosen on this phone, in localStorage
+const TAB_KEY = "tab";             // the tab chosen last on this phone: Settings or a page's address
 const DEFAULT_QUIET_HOURS = "00:00-09:00";
 const SAVED = "Saved.";          // the router's answer to a setting, shown in the page's language
 const SAMPLE_STALE = 15 * 60;    // s: a machine sample this old means sampling, the router or the VM has stopped
@@ -38,6 +40,7 @@ const switching = {};        // "model" | "effort" -> {target, since}: asked for
 const turning = {};          // "plugin:<id>" | "skill:<name>" -> {on, since}: asked for, not in the snapshot yet
 const opened = new Set();    // the plugins, skills and job runs shown opened, kept as the list is drawn again
 let extensionsTab = "plugins";
+let chosenTab = storedChoice(TAB_KEY);
 let olderRunsShown = false;
 let followUntil = 0;         // keep reading changes until then
 let following = false;
@@ -76,14 +79,17 @@ function telegramLanguage() {
   return fromTelegram(tg?.initDataUnsafe?.user?.language_code);
 }
 
-/* The page's language: the one they chose (or are choosing), else the one last chosen on this
- * device, else Telegram's. */
+/* The page's language: the one their entry names (or is about to), else Telegram's. */
 function chooseLanguage() {
-  const chosen = expected(snapshot.person.language, settingPick("language"));
-  if (chosen) storeLanguage(chosen);
+  const chosen = known(expected(snapshot.person.language, settingPick("language")));
+  keepChoice(LANGUAGE_KEY, chosen);  // "" once their entry names none, so the next start is Telegram's
   const before = lang();
-  setLang(chosen || storedLanguage() || telegramLanguage());
+  setLang(chosen || telegramLanguage());
   if (lang() !== before) showWords();
+}
+
+function known(code) {
+  return LANGUAGES.includes(code) ? code : "";
 }
 
 /* The words of the page itself, outside the sections: its title, the status line, the home screen button. */
@@ -210,6 +216,7 @@ function render() {
   if (!snapshot) return;
   chooseLanguage();
   showStatus(statusLine());
+  showTabs();
   section("claude", t("sec.claude"), claudeRows(), switchingNote());
   section("usage", t("sec.usage"), usageRows(), "");
   machineSections();
@@ -220,6 +227,38 @@ function render() {
   section("profile", t("sec.profile"), profileRows(), profileNote());
   if (addonOn("quiet-hours")) section("quiet", t("sec.quiet"), quietRows(), quietNote());
   else document.getElementById("quiet")?.remove();
+  if (addonOn("chat-tidy")) section("tidy", t("sec.tidy"), tidyRows(), tidyNote());
+  else document.getElementById("tidy")?.remove();
+}
+
+/* Settings and the pages their entry adds, as tabs above everything; no tabs while it adds none. */
+function showTabs() {
+  const tabs = snapshot.tabs ?? [];
+  const shown = shownTab(tabs, chosenTab);
+  const bar = document.getElementById("tabs");
+  bar.hidden = !tabs.length;
+  bar.replaceChildren(segmented([SETTINGS, ...tabs.map((tab) => tab.url)], shown, openTab,
+    (url) => tabs.find((tab) => tab.url === url)?.title ?? t("tabs.settings")));
+  showPage(tabs.find((tab) => tab.url === shown));
+}
+
+function openTab(url) {
+  chosenTab = url;
+  keepChoice(TAB_KEY, url);
+  tg.HapticFeedback?.selectionChanged();
+  render();
+}
+
+/* The page of the tab shown, in a frame kept while it stays shown, so a new snapshot doesn't load it
+ * again. Settings closes the frame, which stops whatever the page streams, such as cameras. */
+function showPage(tab) {
+  const holder = document.getElementById("page");
+  document.body.classList.toggle("paged", Boolean(tab));
+  document.getElementById("sections").hidden = Boolean(tab);
+  holder.hidden = !tab;
+  if (holder.dataset.url === (tab?.url ?? "")) return;
+  holder.dataset.url = tab?.url ?? "";
+  holder.replaceChildren(...(tab ? [el("iframe", { src: pageAddress(tab.url, tg.initData), title: tab.title })] : []));
 }
 
 /* Whether the owner has an add-in on: its settings show only then. */
@@ -231,9 +270,7 @@ function statusLine() {
   return waiting.size ? t("status.updating") : "";
 }
 
-/* A section with its rows, left alone while something is typed or picked in it (a name, an open
- * picker, which gives up the focus once it's chosen); a button tapped in it keeps the focus, and
- * its section is drawn again all the same (a language changes every row). */
+/* A section with its rows, left alone only while something is typed or picked in it. */
 function section(id, title, rows, footnote) {
   let node = document.getElementById(id);
   if (!node) {
@@ -302,17 +339,26 @@ function askSwitch(setting, target, chosen) {
 }
 
 function storedKeep() {
-  try {
-    return localStorage.getItem(KEEP_KEY) === "true";
-  } catch {
-    return false;
-  }
+  return storedChoice(KEEP_KEY) === "true";
 }
 
 function keepAfterRestarts(on) {
   keep = on;
+  keepChoice(KEEP_KEY, String(on));
+}
+
+/* A choice kept on this phone, in localStorage; null when there's none or storage is off. */
+function storedChoice(key) {
   try {
-    localStorage.setItem(KEEP_KEY, String(on));
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function keepChoice(key, value) {
+  try {
+    localStorage.setItem(key, value);
   } catch {
     // storage is off: it holds until the panel closes
   }
@@ -341,7 +387,7 @@ function usageRows() {
   }
   for (const limit of usage.plan) {
     rows.push(meter(t("usage.limit", { label: planLabel(limit.label) }), limit.used,
-      limit.resets ? t("usage.resetsIn", { time: duration(limit.resets - now()) }) : ""));
+      limitDetail(limit.resets, usage.plan_as_of, now())));
   }
   if (usage.cost != null) {
     rows.push(el("div", { className: "row" }, el("span", { className: "label" }, t("usage.conversation")),
@@ -670,7 +716,7 @@ function profileRows() {
   const zone = expected(person.timezone, settingPick("timezone"));
   return [
     el("label", { className: "row" }, el("span", { className: "label" }, t("profile.name")),
-      el("input", { className: "field", value: person.display, maxLength: DISPLAY_MAX, enterKeyHint: "done",
+      el("input", { className: "field", value: expected(person.display, settingPick("display")), maxLength: DISPLAY_MAX, enterKeyHint: "done",
         onchange: (event) => setting("display", event.target.value) })),
     el("div", { className: "row stack" }, el("span", {}, t("profile.language")),
       segmented(LANGUAGES, lang(), chooseLanguageTap, (code) => t(`lang.${code}`))),
@@ -678,30 +724,16 @@ function profileRows() {
   ];
 }
 
-/* A tap on a language: the page switches at once, and the router keeps it in their users.json entry.
- * This device remembers it too, so the page opens in it before the snapshot comes, and keeps it if
- * the VM is offline and the tap waits. */
+/* Kept on this device too, so the page opens in it before the snapshot comes. */
 function chooseLanguageTap(code) {
   if (code === lang()) return;
   tg.HapticFeedback?.selectionChanged();
-  storeLanguage(code);
+  keepChoice(LANGUAGE_KEY, code);
   setting("language", code);
 }
 
 function storedLanguage() {
-  try {
-    return localStorage.getItem(LANGUAGE_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-function storeLanguage(code) {
-  try {
-    localStorage.setItem(LANGUAGE_KEY, code);
-  } catch {
-    // storage is off: the snapshot carries it
-  }
+  return known(storedChoice(LANGUAGE_KEY));
 }
 
 function profileNote() {
@@ -732,6 +764,15 @@ function quietNote() {
   const time = new Date().toLocaleTimeString("en-GB", { timeZone: snapshot.person.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const quiet = start <= end ? start <= time && time < end : time >= start || time < end;
   return quiet ? t("quiet.now", { end }) : t("quiet.window", { start, end });
+}
+
+function tidyRows() {
+  return [el("div", { className: "row" }, el("span", { className: "label" }, t("tidy.delete")),
+    toggle(Boolean(expected(snapshot.person.chat_tidy, settingPick("chat_tidy"))), (on) => setting("chat_tidy", on)))];
+}
+
+function tidyNote() {
+  return t("tidy.note", { bot: botName() });
 }
 
 function setting(field, value) {

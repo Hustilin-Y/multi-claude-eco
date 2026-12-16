@@ -12,8 +12,10 @@ logs nothing, since every request line carries the token.
                                 its viewport is fitted to (viewport.py). A fit agent-browser fails is
                                 logged, and answered 204 all the same: the page shows the frames scaled.
   POST /<token>/end             {"outcome": "done" | "gave-up"}: the person tapped Done or I can't do it
+                                (or Stop watching)
 Once the take-over has ended, everything under the token answers 410, and so do fields and screen
-once the browser has closed, since any agent-browser command for its session would start it again."""
+once the browser has closed, since any agent-browser command for its session would start it again.
+A watched browser (modes.WATCH) takes no input: input, screen and fields answer 403."""
 import hmac
 import html
 import http.server
@@ -34,17 +36,18 @@ MARKDOWN_MARKS_RE = re.compile(r"\*\*|__|~~|\|\||`")  # bold, strikethrough, spo
 FRAME_WAIT = 20         # seconds a frame request waits for a newer frame
 BODY_MAX = 16 * 1024    # bytes in a request from the page
 PAGE_OUTCOMES = ("done", "gave-up")
+CONTROLS = ("input", "screen", "fields")  # the routes that reach the browser, for a take-over only
 ALWAYS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow",
           "X-Content-Type-Options": "nosniff"}
 PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; "
                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
-def page_html(task, expires):
+def page_html(task, expires, mode):
     """The page, with what the person is asked to do (the Markdown the Telegram message shows, as
-    plain text) and when the link expires (a Unix time)."""
+    plain text), when the link expires (a Unix time) and what it's for (modes.TAKE_OVER, modes.WATCH)."""
     values = {"BOT_NAME": html.escape(bot.name()), "TASK": html.escape(MARKDOWN_MARKS_RE.sub("", task)),
-              "EXPIRES": str(int(expires * 1000))}
+              "EXPIRES": str(int(expires * 1000)), "MODE": mode.name, "TITLE": mode.title}
     return PLACEHOLDER_RE.sub(lambda m: values[m[1]], PAGE.read_text())
 
 
@@ -77,7 +80,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self.route()
-        if route == "":
+        if self.out_of_hand(route):
+            self.reply(403)
+        elif route == "":
             self.reply(200, self.server.page, "text/html; charset=utf-8", {"Content-Security-Policy": PAGE_POLICY})
         elif route == "frame":
             self.serve_frame()
@@ -88,7 +93,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.route()
-        if route == "input":
+        if self.out_of_hand(route):
+            self.close_connection = True  # its body is left unread
+            self.reply(403)
+        elif route == "input":
             self.take_input()
         elif route == "screen":
             self.take_screen()
@@ -107,6 +115,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(parts) < 3 or not hmac.compare_digest(parts[1].encode(), self.server.token.encode()):
             return None
         return parts[2]
+
+    def out_of_hand(self, route):
+        """Whether the route reaches a browser the person only watches."""
+        return route in CONTROLS and not self.server.browser.in_hand
 
     def serve_frame(self):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

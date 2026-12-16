@@ -2,6 +2,7 @@
 side is tested in relay/test/panel.test.js, how the page words things in relay/test/format.test.js and
 its sparklines in relay/test/sparkline.test.js."""
 import json
+import os
 import re
 import subprocess
 import time
@@ -72,6 +73,17 @@ def test_opening_the_panel_puts_a_snapshot_then_another_with_the_servers_checked
     assert second["usage"]["plan"] == [{"label": "5-hour", "used": 12.0, "resets": 1_791_540_000.0}]
     assert second["claude"]["models"] == ["opus", "sonnet", "haiku", "fable"]
     assert (second["claude"]["saved_model"], second["claude"]["saved_effort"]) == (None, None)
+
+
+def test_stale_plan_limits_say_when_they_were_fetched(r, panel):
+    write_json(r.usage.PLAN_CACHE, {})
+    tap(panel, "refresh")
+    assert last_snapshot(r)["usage"]["plan_as_of"] is None
+
+    fetched = time.time() - r.usage.PLAN_STALE - 60
+    os.utime(r.usage.PLAN_CACHE, (fetched, fetched))
+    tap(panel, "refresh")
+    assert last_snapshot(r)["usage"]["plan_as_of"] == fetched
 
 
 def test_the_panel_lists_only_the_persons_own_jobs_with_their_next_run(r, panel):
@@ -156,6 +168,28 @@ def test_the_owner_sees_the_machine_and_no_one_else_does(r, panel):
     assert machine["limits"] == {"cpu": 90, "ram": 90, "disk": 85}
     assert machine["sample"]["hosted"] == [{"name": "shop", "containers": 2, "up": 2, "mb": 80}]
     assert "machine" not in last_snapshot(r)
+
+
+def test_tabs_are_the_pages_the_persons_own_entry_adds_with_a_title_and_an_https_address(r, panel):
+    users = read_json(r.paths.USERS)
+    users["alice"]["panel_tabs"] = [
+        {"title": " Home ", "url": "https://home.example/"},
+        {"title": "Plain", "url": "http://home.example/"},
+        {"title": "", "url": "https://untitled.example/"},
+        {"title": "A title far too long for a tab", "url": "https://long.example/"},
+        {"title": "No address"},
+        "https://bare.example/",
+        {"title": "Notes", "url": "https://notes.example/?from=panel"},
+    ]
+    write_json(r.paths.USERS, users)
+
+    tap(panel, "refresh")
+    tabs = last_snapshot(r)["tabs"]
+    tap(panel, "refresh", chat=BOB_CHAT)
+
+    assert tabs == [{"title": "Home", "url": "https://home.example/"},
+                    {"title": "Notes", "url": "https://notes.example/?from=panel"}]
+    assert last_snapshot(r)["tabs"] == []
 
 
 def test_before_the_first_sample_the_owner_sees_there_is_none(r, panel):
@@ -320,6 +354,11 @@ def test_the_router_takes_the_languages_the_page_has(r, panel):
     page = (REPO / "relay" / "public" / "app" / "i18n.js").read_text()
     listed = re.search(r'export const LANGUAGES = \[([^\]]*)\]', page)[1]
     assert tuple(re.findall(r'"(\w+)"', listed)) == r.panel_module.LANGUAGES
+
+
+def test_the_page_knows_the_routers_answer_to_a_setting(r, panel):
+    page = (REPO / "relay" / "public" / "app" / "app.js").read_text()
+    assert re.search(r'const SAVED = "([^"]*)"', page)[1] == r.panel_module.SAVED
 
 
 def switches(desk):

@@ -1,13 +1,6 @@
 /*
- * The control panel's languages: English, Russian and Ukrainian. Every word the page shows is here,
- * by key, so app.js and format.js never hold a sentence of their own (test/i18n.test.js checks that
- * each language has every key with the same placeholders, and every plural form it counts with).
- * The page starts in the language Telegram says the person uses and switches to the one their
- * users.json entry names once the snapshot has it ("language", set from Profile). What the router
- * itself writes (its answers to taps, the machine's alerts, job titles) stays as it wrote it.
- *
- * t(key, vars) fills {name} from vars; a value that's an object holds plural forms, picked by vars.n
- * with Intl.PluralRules. Other scripts of the page can follow the language with lang() and onLang().
+ * Every word the control panel shows, by key, in English, Russian and Ukrainian, so app.js and format.js hold none.
+ * t(key, vars) fills {name} from vars; an object value holds plural forms, picked by vars.n with Intl.PluralRules.
  */
 export const LANGUAGES = ["en", "ru", "uk"];
 const LOCALES = { en: "en-GB", ru: "ru-RU", uk: "uk-UA" };
@@ -81,6 +74,7 @@ export const STRINGS = {
     "sec.claude": "Claude", "sec.usage": "Usage", "sec.machine": "Machine", "sec.memory": "Using the most memory",
     "sec.hosted": "Hosted", "sec.jobs": "Scheduled jobs", "sec.activity": "Activity", "sec.mcp": "MCP servers",
     "sec.extensions": "Plugins & skills", "sec.profile": "Profile", "sec.quiet": "Quiet hours",
+    "sec.tidy": "Tidy chat", "tabs.settings": "Settings",
 
     "claude.model": "Model",
     "claude.effort": "Effort",
@@ -104,6 +98,7 @@ export const STRINGS = {
     "usage.of": "{used} of {total}",
     "usage.limit": "{label} limit",
     "usage.resetsIn": "resets in {time}",
+    "usage.asOf": "as of {time} ago",
     "usage.conversation": "This conversation",
     "usage.nothing": "Nothing yet: it shows after {bot}'s next reply.",
     "plan.5-hour": "5-hour", "plan.Weekly": "Weekly", "plan.Weekly Opus": "Weekly Opus", "plan.Weekly Sonnet": "Weekly Sonnet",
@@ -197,6 +192,8 @@ export const STRINGS = {
     "quiet.offNote": "When it's on, messages arrive without a sound in those hours.",
     "quiet.now": "🌙 Quiet now, until {end}. Messages arrive without a sound.",
     "quiet.window": "Messages arrive without a sound from {start} to {end}.",
+    "tidy.delete": "Delete old messages",
+    "tidy.note": "Telegram lets {bot} delete messages only until they're 2 days old, so /clear leaves older ones behind. When it's on, they go just before that. Checklists stay.",
 
     "ago.now": "just now",
     "ago.time": "{time} ago",
@@ -228,6 +225,7 @@ export const STRINGS = {
     "sec.claude": "Claude", "sec.usage": "Расход", "sec.machine": "Сервер", "sec.memory": "Больше всего памяти занимают",
     "sec.hosted": "Приложения", "sec.jobs": "Задания по расписанию", "sec.activity": "Активность", "sec.mcp": "MCP-серверы",
     "sec.extensions": "Плагины и навыки", "sec.profile": "Профиль", "sec.quiet": "Тихие часы",
+    "sec.tidy": "Очистка чата", "tabs.settings": "Настройки",
 
     "claude.model": "Модель",
     "claude.effort": "Усилие",
@@ -251,6 +249,7 @@ export const STRINGS = {
     "usage.of": "{used} из {total}",
     "usage.limit": "Лимит ({label})",
     "usage.resetsIn": "сброс через {time}",
+    "usage.asOf": "обновлено {time} назад",
     "usage.conversation": "Этот разговор",
     "usage.nothing": "Пока пусто: появится после следующего ответа {bot}.",
     "plan.5-hour": "5 часов", "plan.Weekly": "неделя", "plan.Weekly Opus": "неделя, Opus", "plan.Weekly Sonnet": "неделя, Sonnet",
@@ -283,7 +282,7 @@ export const STRINGS = {
     "memory.note": "Все процессы каждой программы вместе, общая память поделена между ними.",
     "hosted.running": { one: "{n} контейнер работает", few: "{n} контейнера работают", many: "{n} контейнеров работают", other: "{n} контейнера работают" },
     "hosted.some": { one: "в работе {up} из {n} контейнера", few: "в работе {up} из {n} контейнеров", many: "в работе {up} из {n} контейнеров", other: "в работе {up} из {n} контейнера" },
-    "hosted.stopped": { one: "{n} контейнер остановлен", few: "{n} контейнера остановлены", many: "{n} контейнеров остановлены", other: "{n} контейнера остановлены" },
+    "hosted.stopped": { one: "{n} контейнер остановлен", few: "{n} контейнера остановлены", many: "{n} контейнеров остановлено", other: "{n} контейнера остановлены" },
     "hosted.note": "Приложения в контейнерах Podman на этом сервере: каждый pod и память его контейнеров.",
 
     "jobs.none": "Пока нет. Попросите {bot}, например: «каждое утро в 8, …».",
@@ -344,6 +343,8 @@ export const STRINGS = {
     "quiet.offNote": "Когда включено, сообщения в эти часы приходят без звука.",
     "quiet.now": "🌙 Сейчас тихие часы, до {end}. Сообщения приходят без звука.",
     "quiet.window": "Сообщения приходят без звука с {start} до {end}.",
+    "tidy.delete": "Удалять старые сообщения",
+    "tidy.note": "Telegram позволяет {bot} удалять сообщения, только пока им нет 2 дней, поэтому /clear оставляет более старые. Когда включено, они удаляются незадолго до этого. Чек-листы остаются.",
 
     "ago.now": "только что",
     "ago.time": "{time} назад",
@@ -375,6 +376,7 @@ export const STRINGS = {
     "sec.claude": "Claude", "sec.usage": "Витрати", "sec.machine": "Сервер", "sec.memory": "Найбільше пам'яті займають",
     "sec.hosted": "Застосунки", "sec.jobs": "Завдання за розкладом", "sec.activity": "Активність", "sec.mcp": "MCP-сервери",
     "sec.extensions": "Плагіни та навички", "sec.profile": "Профіль", "sec.quiet": "Тихі години",
+    "sec.tidy": "Очищення чату", "tabs.settings": "Налаштування",
 
     "claude.model": "Модель",
     "claude.effort": "Зусилля",
@@ -398,6 +400,7 @@ export const STRINGS = {
     "usage.of": "{used} з {total}",
     "usage.limit": "Ліміт ({label})",
     "usage.resetsIn": "скидання через {time}",
+    "usage.asOf": "оновлено {time} тому",
     "usage.conversation": "Ця розмова",
     "usage.nothing": "Поки порожньо: з'явиться після наступної відповіді {bot}.",
     "plan.5-hour": "5 годин", "plan.Weekly": "тиждень", "plan.Weekly Opus": "тиждень, Opus", "plan.Weekly Sonnet": "тиждень, Sonnet",
@@ -491,6 +494,8 @@ export const STRINGS = {
     "quiet.offNote": "Коли увімкнено, повідомлення в ці години приходять без звуку.",
     "quiet.now": "🌙 Зараз тихі години, до {end}. Повідомлення приходять без звуку.",
     "quiet.window": "Повідомлення приходять без звуку з {start} до {end}.",
+    "tidy.delete": "Видаляти старі повідомлення",
+    "tidy.note": "Telegram дозволяє {bot} видаляти повідомлення, лише поки їм немає 2 днів, тому /clear залишає старіші. Коли увімкнено, вони зникають незадовго до цього. Чек-листи залишаються.",
 
     "ago.now": "щойно",
     "ago.time": "{time} тому",
