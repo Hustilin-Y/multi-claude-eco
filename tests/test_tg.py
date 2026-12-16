@@ -441,3 +441,16 @@ def test_an_edit_of_a_message_whose_kept_question_cant_be_read_is_refused(tg):
     assert tg("edit", "900", "Printed!", check=False).returncode != 0
     assert tg("edit", "x9", "Printed!", check=False).returncode != 0
     assert tg.api.calls == []
+
+
+def test_an_edit_of_a_tg_ask_question_or_a_checklist_goes_through(tg):
+    asks = tg.root / "state" / "asks" / CHAT
+    asks.mkdir(parents=True)
+    (asks / "900.json").write_text(json.dumps({"question": "Postgres?", "options": ["Yes", "No"]}))
+    (asks / "901.json").write_text(json.dumps({"question": "Packing", "options": ["Passport"], "kind": "checklist"}))
+
+    tg("edit", "900", "Postgres?\n\n✅ Yes")
+    tg("edit", "901", "Packing for Friday")
+
+    assert [(method, fields["message_id"]) for method, fields, *_ in tg.api.calls] == [
+        ("editMessageText", "900"), ("editMessageText", "901")]

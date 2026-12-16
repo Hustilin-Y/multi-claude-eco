@@ -115,7 +115,7 @@ def queue_press(user, chat, msg_id, pick, now, via, expected=None):
     except Exception:
         log(f"{user.name}: a press on {service}'s message {msg_id} couldn't be queued:\n{traceback.format_exc().rstrip()}")
         try:
-            messages.take_buttons_off(chat, msg_id, LOST.format(service=service))
+            note_on(chat, msg_id, kept, LOST.format(service=service))
         except messages.Refused as e:
             log(f"{user.name}: can't say so on {service}'s message {msg_id}: {e}")
         return "lost", service
@@ -137,6 +137,15 @@ def expire(chat, msg_id, kept):
     mark(chat, msg_id, kept, "expired")
 
 
+def note_on(chat, msg_id, kept, note):
+    """Add note under a kept message's text, keeping its buttons while they still take presses."""
+    if kept.get("once", True) or kept.get("answer") == "expired":
+        messages.take_buttons_off(chat, msg_id, note)
+        return
+    messages.call("editMessageText", chat_id=chat, message_id=msg_id, rich_message=messages.shown(kept, note),
+                  reply_markup=messages.keyboard(kept.get("buttons") or [], kept.get("gen", 0)))
+
+
 def notify(service):
     condition = wake(service)
     with condition:
@@ -145,7 +154,10 @@ def notify(service):
 
 def sweep(now):
     """Take the buttons off expired messages, and drop the presses no service took in time."""
-    for chat, msg_id in store.live_due(now):
+    due = store.live_due(now)
+    for gone in _retries.keys() - set(due):
+        del _retries[gone]
+    for chat, msg_id in due:
         tries, next_try, expired_at = _retries.get((chat, msg_id), (0, 0, None))
         expires = (messages.read_kept(chat, msg_id) or {}).get("expires")
         if expired_at != expires:  # new buttons since the last refusal: their take-off waits afresh
@@ -179,18 +191,14 @@ def sweep(now):
                 kept = messages.read_kept(chat, msg_id)
                 if not kept:
                     continue
-                rows = [] if kept.get("once", True) or kept.get("answer") == "expired" else kept.get("buttons") or []
                 try:
-                    messages.call("editMessageText", chat_id=chat, message_id=msg_id,
-                                  rich_message=messages.shown(kept, MISSED.format(service=service)),
-                                  reply_markup=messages.keyboard(rows, kept.get("gen", 0)))
+                    note_on(chat, msg_id, kept, MISSED.format(service=service))
                 except messages.Refused as e:
                     log(f"service {service}: can't tell the owner a press on message {msg_id} was dropped: {e}")
 
 
 def keep_fresh(chat, msg_id):
-    """Touch a live message's kept file, so the month-old questions' clean-up (questions.save) never
-    takes it while its buttons may still show: a tap on one with no kept file reaches an assistant."""
+    """Touch a live message's kept file: the month-old clean-up must never take one whose buttons may show."""
     try:
         os.utime(messages.kept_path(chat, msg_id))
     except OSError:

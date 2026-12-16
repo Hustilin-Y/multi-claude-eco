@@ -23,6 +23,8 @@ DEFAULT_EXPIRES, MAX_EXPIRES = 86400, 7 * 86400
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 DEDUPE_WAIT = 5  # seconds a send waits for one with the same dedupe key still on its way, then 429
 BUTTONS_WAIT = 5  # seconds Telegram may ask to wait before the buttons go on, waited for within the send
+
+
 class LockMap:
     """A lock per key, kept only while someone holds or waits for it, so the map never grows with
     the messages a router has seen: with LOCKS[key]: ..."""

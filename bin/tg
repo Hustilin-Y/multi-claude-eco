@@ -218,9 +218,7 @@ class Tg:
     def edit(self, args):
         message_id, args = args[:1], args[1:]
         copy = copyable(take_options(args, ("--copy",))["--copy"])
-        if not message_id or not args:
-            raise Usage("tg edit MESSAGE_ID [--copy TEXT]... TEXT")
-        if not message_id[0].isdigit():
+        if not message_id or not args or not message_id[0].isdigit():
             raise Usage("tg edit MESSAGE_ID [--copy TEXT]... TEXT")
         self.need_chat()
         kept_path = paths.ASKS / str(self.chat) / f"{message_id[0]}.json"
