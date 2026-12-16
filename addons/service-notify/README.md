@@ -14,7 +14,7 @@ Nothing beyond the bot. Services run on the same machine, under the same Linux u
 2. `assistant service key <service>` prints that service's token once (a name of a-z, 0-9 and -, up to 32). Put it in the service's own environment file, readable only by you (mode 600). A service has one token: `key` refuses a name that has one, and `assistant service key <service> --replace` makes a new one, after which the old one stops working. `assistant service revoke <service>` forgets it, `assistant service list` names the services with one. Only its SHA-256 is kept, in `state/service-keys.json`.
 3. Messages go to the owner. To let a service message someone else in `users.json`, list them in `config.json`: `"service_notify": {"services": {"printer": {"to": ["bob"]}}}`.
 
-Turning it off (`assistant addon disable service-notify`) first takes the buttons off every service message whose buttons still work. If some can't be taken off (Telegram out of reach), it stays on and says so: try again later.
+Turning it off (`assistant addon disable service-notify`) first takes the buttons off every service message whose buttons still work. If some can't be taken off for now (Telegram out of reach), it stays on and says so: try again later. Buttons in a chat Telegram won't let it edit any more (the person blocked the bot, the chat is gone) count as taken off.
 
 ## How far a button can be trusted
 

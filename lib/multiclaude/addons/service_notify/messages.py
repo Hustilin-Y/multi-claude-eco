@@ -269,8 +269,9 @@ def keep(chat, msg_id, service, text, rows, once, expires, media, answer=None, g
         store.live_remove(chat, msg_id)
 
 
-# Telegram's answers to an edit that mean there's nothing left to take off.
-GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified", re.I)
+# Telegram's answers to an edit that mean there's nothing left to take off, or nobody left to see it.
+GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified"
+                     r"|bot was blocked by the user|user is deactivated|chat not found|bot was kicked", re.I)
 
 
 def call_until_gone(method, **params):

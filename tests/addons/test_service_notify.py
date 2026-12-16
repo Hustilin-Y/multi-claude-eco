@@ -1307,6 +1307,26 @@ def test_a_refused_take_off_is_forgotten_once_the_message_is_no_longer_live(r, d
     assert taps._retries == {}
 
 
+def test_buttons_telegram_will_never_let_go_count_as_taken_off(r, desk, svc, taps):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "expires_in": 600}, 0)
+    r.results["editMessageText"] = r.telegram.TelegramError("Forbidden: bot was blocked by the user")
+
+    taps.sweep(601)
+
+    assert svc.store.live_all() == [] and taps._retries == {}
+
+
+def test_buttons_a_teardown_marked_expired_but_couldnt_take_off_still_get_the_note(r, desk, svc, taps):
+    svc.messages.send("printer", {"text": "Print?", "buttons": PRINT, "expires_in": 600}, 0)
+    taps.mark(ALICE_CHAT, 901, svc.messages.read_kept(ALICE_CHAT, 901), "expired")
+
+    taps.sweep(601)
+
+    method, params = r.api_calls[-1]
+    assert (method, shown(params)) == ("editMessageText", "Print?\n\n⌛ Expired: nothing was done.")
+    assert svc.store.live_all() == []
+
+
 def test_a_send_waiting_too_long_for_its_dedupe_key_is_told_to_come_back(r, svc, monkeypatch):
     monkeypatch.setattr(svc.messages, "DEDUPE_WAIT", 0.1)
     key = ("printer", "job42")
