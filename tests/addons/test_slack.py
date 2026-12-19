@@ -2,12 +2,13 @@
 router's answers going back to Slack, `slack ask` questions, wiping a DM, signing in, and voice
 clips. Nothing here reaches Slack."""
 import json
+import subprocess
 import time
 
 import pytest
 
-from conftest import (ALICE_CHAT, ALICE_DM, ALICE_SLACK, BOB_CHAT, RELAY, channel, fresh_multiclaude, sent, slack_dm,
-                      slack_posts)
+from conftest import (ALICE_CHAT, ALICE_DM, ALICE_SLACK, BIN, BOB_CHAT, RELAY, channel, fresh_multiclaude, sent,
+                      slack_dm, slack_posts)
 
 
 @pytest.fixture
@@ -66,6 +67,15 @@ def test_slack_shows_what_to_paste_as_code(lib, monkeypatch):
     monkeypatch.setattr(lib.slack, "post", lambda channel, text: posted.append((channel, text)) or "1.0")
     lib.chat.SlackChat("D1", "U1").send("Run `/mcp login github`", copy=["/mcp login github", "assistant status"])
     assert posted == [("D1", "Run `/mcp login github`\n`assistant status`")]
+
+
+def test_a_slack_command_asked_for_help_prints_the_usage_and_posts_nothing(tmp_path):
+    program = BIN.parent / "addons" / "slack" / "slack"
+
+    r = subprocess.run([program, "send", "--help"], env={"PATH": "/usr/bin:/bin", "ASSISTANT_ROOT": str(tmp_path)},
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    assert r.returncode == 0 and "slack send" in r.stdout
 
 
 def test_tokens_are_read_from_state(lib, tmp_path, monkeypatch):
