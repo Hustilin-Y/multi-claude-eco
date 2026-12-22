@@ -5,12 +5,13 @@ active. The list is a question of the router's own (kind questions.RESUME), kept
 buttons stand for; a tap is checked against the folder again before anything is typed (work.Resume)."""
 import os
 import re
+import threading
+from collections import defaultdict
 from dataclasses import dataclass
 
 from multiclaude import jsonfile, questions, telegram, users
 from multiclaude.log import log
 from multiclaude.router import usage, work
-from multiclaude.router.session import CONVERSATION_ID_RE
 from multiclaude.router.transcript import parse_lines
 from multiclaude.router.turn import written_at
 
@@ -24,6 +25,10 @@ NEWER, OLDER = "◀️ Newer", "Older ▶️"
 HEADING = "🗂️ **Past conversations**"
 INTRO = "Newest first. Tap one to go back to it; the one we're in now is then on this list."
 NONE_YET = "🗂️ No past conversations yet. After `/clear` or `/restart`, the one we leave is listed here."
+CANT_LIST = "⚠️ I couldn't list your past conversations. The router's log on the VM says why."
+FILES_ONLY = "(photos or files)"  # the title of one whose messages hold no words
+# One lock per list, so it is redrawn one tap at a time, each time from what is kept.
+REDRAW_LOCKS = defaultdict(threading.Lock)
 
 # What the router types before a message (inbound.header, work.mcp_change_note): "[Telegram from Ada · msg 5 · …] …".
 HEADER_RE = re.compile(r"\[[^\]\n]* from [^\]\n]*\][^\n]*")
@@ -32,7 +37,10 @@ ROUTER_NOTE = "[Router · "
 # of messages sent together, and what follows a message (inbound.body).
 PASTED_RE = re.compile(r"</?pasted_content[^>]*>")
 MSG_ID_RE = re.compile(r"^msg \d+:$", re.M)
-AFTER_RE = re.compile(r"^(Attachments:|Replying to msg \d+).*", re.M | re.S)
+AFTER_RE = re.compile(r"^(?:(Attachments:)|Replying to msg \d+).*?(?=^msg \d+:$|\Z)", re.M | re.S)
+# How what nobody wrote begins: the router's notes, slash commands with their output, and what a
+# background task reports.
+NOT_WRITTEN = (ROUTER_NOTE, "<command-", "<local-command-", "<task-notification>")
 
 
 @dataclass(frozen=True)
@@ -49,14 +57,14 @@ def past(session):
     found = []
     for path in newest_first(session.tail.files()):
         name = os.path.basename(path).removesuffix(".jsonl")
-        if name == here or not CONVERSATION_ID_RE.fullmatch(name):
+        if name == here or session.transcript_of(name) is None:
             continue
         try:
             title = first_message(path)
             if title:
                 found.append(Conversation(name, last_active(path), title))
-        except OSError as e:
-            log(f"{session.name}: can't read the conversation {name}: {e}")
+        except Exception as e:  # an entry of a shape not known here must not cost the person the rest
+            log(f"{session.name}: can't read the conversation {name}: {e!r}")
         if len(found) == LISTED:
             break
     return sorted(found, key=lambda c: c.at, reverse=True)
@@ -80,9 +88,22 @@ def current_id(session):
     return os.path.basename(path).removesuffix(".jsonl") or None
 
 
+def left_behind(session):
+    """The id of the conversation the session is in when /resume will list it once left, or None: nobody
+    wrote in it, or it can't be told."""
+    here = current_id(session)
+    try:
+        path = here and session.transcript_of(here)
+        return here if path and first_message(path) else None
+    except Exception as e:  # only what a reply says hangs on it
+        log(f"{session.name}: can't read the conversation {here}: {e!r}")
+        return None
+
+
 def first_message(path):
-    """The start of the first message a person wrote in a transcript, or None: nobody did, or it isn't
-    a conversation of the assistant's."""
+    """The start of the first message with words a person wrote in a transcript, FILES_ONLY when they sent
+    only photos or files, or None: nobody wrote in it, or it isn't a conversation of the assistant's."""
+    title = None
     with open(path, "rb") as f:
         while (left := HEAD - f.tell()) > 0 and (line := f.readline(left)):
             if b'"user"' not in line:
@@ -92,26 +113,31 @@ def first_message(path):
                     continue
                 if entry.get("isSidechain") or str(entry.get("entrypoint") or "").startswith("sdk"):
                     return None  # a subagent's, or a `claude -p` run's
-                if title := message_title(entry):
+                title = message_title(entry) or title
+                if title and title != FILES_ONLY:
                     return title
-    return None
+    return title
 
 
 def message_title(entry):
-    """The person's words in a transcript entry on one line, cut to TITLE_MAX, or None when it holds none."""
+    """The person's words in a transcript entry on one line, cut to TITLE_MAX; FILES_ONLY when it
+    has none but brings files, None when it isn't a person's."""
     if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isCompactSummary"):
         return None
+    if (entry.get("origin") or {}).get("kind") == "task-notification":
+        return None  # a background task's report
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, list):
         content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     text = str(content or "").strip()
-    if text.startswith((ROUTER_NOTE, "<command-", "<local-command-")):
-        return None  # the router's, or a slash command and its output
+    if text.startswith(NOT_WRITTEN):
+        return None
     if header := HEADER_RE.match(text):
         text = text[header.end():]
-    for noise in (PASTED_RE, MSG_ID_RE, AFTER_RE):
-        text = noise.sub("", text)
-    return shortened(" ".join(text.replace("`", "'").split()), TITLE_MAX) or None
+    text = PASTED_RE.sub("", text)
+    files = any(m[1] for m in AFTER_RE.finditer(text))
+    text = MSG_ID_RE.sub("", AFTER_RE.sub("", text))
+    return shortened(" ".join(text.replace("`", "'").split()), TITLE_MAX) or (FILES_ONLY if files else None)
 
 
 def shortened(text, limit):
@@ -135,7 +161,11 @@ def last_active(path):
 
 def offer(session, chat):
     """/resume: send the list to chat, or say there is none. Reads files, so it runs in the background."""
-    found = past(session)
+    try:
+        found = past(session)
+    except Exception:
+        chat.send(CANT_LIST)
+        raise  # logged there (Desk.background)
     log(f"{session.name}: {len(found)} past conversations")
     if not found:
         chat.send(NONE_YET)
@@ -186,13 +216,24 @@ def tapped(user, chat, path, ask, msg_id, n, now):
 def turn_page(user, chat, path, ask, msg_id, step):
     kept = ask["conversations"]
     page = min(max(0, int(ask.get("page") or 0) + step), pages(kept) - 1)
-    text = page_text(kept, page)
     try:
-        jsonfile.write_json(path, {**ask, "question": text, "page": page})
+        jsonfile.write_json(path, {**ask, "question": page_text(kept, page), "page": page})
     except OSError as e:
         log(f"{user.name}: can't keep the page of the conversations: {e}")
         return
-    telegram.later(chat.redraw, msg_id, text, ask["options"], page_buttons(kept, page))
+    telegram.later(redraw, chat, path, msg_id)
+
+
+def redraw(chat, path, msg_id):
+    """Show the list as it is kept: its page, or the conversation picked. Under its lock, so of quick taps
+    the last redraw shows them all."""
+    with REDRAW_LOCKS[str(path)]:
+        ask = jsonfile.read_json(path, {})
+        kept = ask.get("conversations") or [] if isinstance(ask, dict) else []
+        if picked := next((c for c in kept if c["id"] == ask.get("answer")), None):
+            chat.edit(msg_id, f"{HEADING}\n\n👉 {described(picked)}")
+        elif kept:
+            chat.redraw(msg_id, ask["question"], ask["options"], page_buttons(kept, ask["page"]))
 
 
 def choose(user, chat, path, ask, msg_id, picked, now):
@@ -201,5 +242,5 @@ def choose(user, chat, path, ask, msg_id, picked, now):
     except OSError as e:
         log(f"{user.name}: can't save the answer to question {msg_id}: {e}")
     log(f"{user.name}: going back to the conversation {picked['id']} requested")
-    telegram.later(chat.edit, msg_id, f"{HEADING}\n\n👉 {described(picked)}")
+    telegram.later(redraw, chat, path, msg_id)
     user.enqueue(work.Resume(now, conversation=picked["id"], when=picked["when"], title=picked["title"]))

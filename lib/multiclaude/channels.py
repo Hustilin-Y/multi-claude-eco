@@ -4,7 +4,7 @@ add-in that brings another app gives its messages a Chat of its own, so the rout
 notices for that request go back there."""
 from abc import ABC, abstractmethod
 
-from multiclaude import paths, questions, telegram
+from multiclaude import jsonfile, paths, questions, telegram
 from multiclaude.log import log
 
 
@@ -34,6 +34,19 @@ class Chat(ABC):
     def edit(self, message_id, text):
         """Replace a message's text; its buttons go."""
 
+    @abstractmethod
+    def asks_folder(self):
+        """Where the questions asked here are kept, <message id>.json each."""
+
+    def close(self, message_id, text):
+        """End a question nobody needs to answer any more: text in its place, and a tap still on its way ignored."""
+        path = self.asks_folder() / f"{message_id}.json"
+        try:
+            jsonfile.write_json(path, {**jsonfile.read_json(path, {}), "answer": "closed"})
+        except (OSError, TypeError) as e:
+            log(f"can't mark question {message_id} as closed: {e}")
+        self.edit(message_id, text)
+
     def wipe_note(self, note):
         """What the person hears here once /clear or /restart emptied their chats: note, which a
         chat may add to."""
@@ -53,12 +66,15 @@ class TelegramChat(Chat):
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if message_id:
             telegram.ChatHistory(self.id).remember(message_id)
-            keep_question(paths.ASKS / str(self.id), message_id, question, options, kind, **more)
+            keep_question(self.asks_folder(), message_id, question, options, kind, **more)
         return message_id
 
     def redraw(self, message_id, question, options, shown=None):
         telegram.api("editMessageText", chat_id=self.id, message_id=message_id, rich_message={"markdown": question},
                      reply_markup=questions.option_buttons(options, shown))
+
+    def asks_folder(self):
+        return paths.ASKS / str(self.id)
 
     def edit(self, message_id, text):
         telegram.api("editMessageText", chat_id=self.id, message_id=message_id, rich_message={"markdown": text})

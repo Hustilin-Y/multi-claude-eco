@@ -26,7 +26,7 @@ class SlackChat(Chat):
         except api.SlackError as e:
             log(f"Slack: {e}")
             return None
-        keep_question(api.asks_folder(self.id), ts, question, options, kind, **more)
+        keep_question(self.asks_folder(), ts, question, options, kind, **more)
         return ts
 
     def redraw(self, ts, question, options, shown=None):
@@ -35,6 +35,9 @@ class SlackChat(Chat):
                            blocks=api.question_blocks(question, options, shown=shown))
         except api.SlackError as e:
             log(f"Slack: {e}")
+
+    def asks_folder(self):
+        return api.asks_folder(self.id)
 
     def edit(self, ts, text):
         try:

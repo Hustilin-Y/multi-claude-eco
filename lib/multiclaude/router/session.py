@@ -379,9 +379,11 @@ class Session:
         return False
 
     def transcript_of(self, conversation):
-        """The transcript of a conversation in this person's own folder, or None when there is none."""
+        """The transcript of a conversation in this person's own folder, or None when there is none.
+        Never through a symlink, which could lead out of the folder."""
         path = f"{self.tail.dir}/{conversation}.jsonl"
-        return path if CONVERSATION_ID_RE.fullmatch(conversation) and os.path.isfile(path) else None
+        there = CONVERSATION_ID_RE.fullmatch(conversation) and os.path.isfile(path) and not os.path.islink(path)
+        return path if there else None
 
     def resume(self, conversation):
         """Type Claude Code's own /resume with the conversation's id, which opens it in the running

@@ -24,6 +24,7 @@ CLEAR_WAITS = ("🧹 I'll clear once I finish what I'm doing. Tap **Cancel** to 
 CANCEL = "Cancel"
 RESUME_WAITS = ("⏳ I'll go back to that conversation once I finish what I'm doing. Tap **Cancel** to stay in this one, "
                 "or send /stop to stop me and go back now.")
+RESUME_STARTS = "▶️ Going back to that conversation now."
 CLEARED = "🧹 Context cleared. Starting fresh."
 RESTARTED = "🔄 Restarted with a new conversation. Starting fresh."
 FORCE_RELOAD = "/reload-plugins --force"  # what Claude Code asks for when a reload changes MCP tools
@@ -94,6 +95,7 @@ class Deliver(Work):
 class Cancellable(Work):
     """Leaves the conversation: while the assistant works it waits, and the person can cancel it meanwhile."""
     notice: object = None  # the id of the message offering to cancel it, once sent
+    asked_in: object = None  # and the chat it was sent in
     offered: bool = field(default=False, init=False)
     started: bool = field(default=False, init=False)
     cancelled: bool = field(default=False, init=False)
@@ -108,7 +110,8 @@ class Cancellable(Work):
         """Say once that it waits, with a Cancel button."""
         if not self.offered and user.reply_to:
             self.offered = True
-            self.notice = user.reply_to.ask(self.waits, [CANCEL], self.cancel_kind)
+            self.asked_in = user.reply_to
+            self.notice = self.asked_in.ask(self.waits, [CANCEL], self.cancel_kind)
 
     def cancel(self):
         """Drop it unless it has started. Whether that was in time."""
@@ -160,20 +163,35 @@ class Resume(Cancellable):
     when: str = ""          # when it was last active, and how it began, as the list said
     title: str = ""
     woken_fresh: bool = field(default=False, init=False)  # woke the assistant with a new conversation
+    left: str | None = field(default=None, init=False)  # the id of the one left, when the list has it then
     waits, cancel_kind = RESUME_WAITS, questions.CANCEL_RESUME
 
+    def note_left(self, user):
+        """Note the conversation being left, while it's still the one open."""
+        from multiclaude.router import conversations  # which imports this module
+        self.left = conversations.left_behind(user)
+
     def leave(self, user):
+        if self.notice:
+            self.asked_in.close(self.notice, RESUME_STARTS)  # its Cancel would come too late
+        if not self.woken_fresh:
+            self.note_left(user)
         problem = user.resume(self.conversation)
         user.queue.pop(0)
+        if not problem:
+            # A request the conversation left behind dropped isn't this one's. Nor when it isn't known
+            # which one is open: it may still open late.
+            user.pickups.cancel()
         if problem is None:
-            user.pickups.cancel()  # a request the conversation left behind dropped isn't this one's
             addons.call("after_resume", user, user.transcript_of(self.conversation))
             user.say(f"🗂️ We're back in the conversation from {self.when}: “{self.title}”. I remember it, but messages "
-                     "deleted from this chat don't come back. `/resume` has the one we just left.")
+                     "deleted from this chat don't come back."
+                     + (" `/resume` has the one we just left." if self.left not in (None, self.conversation) else ""))
             return
         reason = f": {problem.rstrip('.')}." if problem else (
             f", or couldn't confirm it: {bot.name()} didn't show that it opened. Run `assistant status` on the VM to check.")
-        stay = ("I had been asleep, so we're in a new conversation now; `/resume` has the last one." if self.woken_fresh
+        stay = ("I had been asleep, so we're in a new conversation now"
+                + ("; `/resume` has the last one." if self.left else ".") if self.woken_fresh
                 else "We're still in the one we were in." if problem else "")
         user.say(f"⚠️ I couldn't go back to the conversation from {self.when}{reason} {stay}".rstrip())
 
@@ -297,8 +315,14 @@ def wake(session):
     fresh = isinstance(first, Resume) and session.transcript_of(first.conversation) is not None
     log(f"{session.name}: asleep; waking it up")
     if fresh:
+        first.note_left(session)
         first.woken_fresh = True
-    if not session.wake_up(fresh=fresh):
+    up = session.wake_up(fresh=fresh)
+    if fresh:
+        # Nothing works in a new conversation, though something else writing in the folder may have made it
+        # look so; held for that, the way back would offer a Cancel that can't undo the waking.
+        session.turn.reset()
+    if not up:
         return
     for setting, target in dict(session.session_switches).items():
         switching.switch(session, setting, target, keep=False, quiet=True, came_back="woke up")
