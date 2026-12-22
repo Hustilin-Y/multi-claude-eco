@@ -4,6 +4,7 @@ What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main`
 
 ## 2026-12-22
 
+- **The assistants' rules no longer promise full sudo** (`own/rules-sudo-rights`). They said "passwordless sudo" on every machine, also on one where the bot's user may run only a few commands. Now they point to `sudo -n -l` and say not to work around what it leaves out. `assistant install` for the assistants' rules, no restart; each assistant reads them from its next `/clear`.
 - **`/resume` lists past conversations and goes back to one** (`own/resume-sessions`, Hustilin-Y/multi-claude-eco#8). Up to 40 of the person's own conversations, 8 a page, newest first, each with its last activity and first message; a tap makes the router type Claude Code's own `/resume <id>` into their session. The one left stays in the list; messages deleted from the chat don't come back. While the assistant is busy it waits like `/clear`, with a Cancel button. Router restart, and `assistant install` for the assistants' rules.
 
 ## 2026-12-15
