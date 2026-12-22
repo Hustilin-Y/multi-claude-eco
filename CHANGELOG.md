@@ -2,6 +2,10 @@
 
 What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main` plus the topic branches merged into it. Newest first.
 
+## 2026-12-22
+
+- **`/resume` lists past conversations and goes back to one** (`own/resume-sessions`, Hustilin-Y/multi-claude-eco#8). Up to 40 of the person's own conversations, 8 a page, newest first, each with its last activity and first message; a tap makes the router type Claude Code's own `/resume <id>` into their session. The one left stays in the list; messages deleted from the chat don't come back. While the assistant is busy it waits like `/clear`, with a Cancel button. Router restart, and `assistant install` for the assistants' rules.
+
 ## 2026-12-15
 
 - **Development rules for this fork** (`own/dev-rules`): `docs/development.md` holds the branch model, tests, what needs the owner's OK and the several-sessions rules for development sessions, kept out of the root `CLAUDE.md` (the front-desk prompt). Documentation only: no restart.
