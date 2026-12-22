@@ -34,6 +34,8 @@ which runs that function of every add-in that is on and defines it. The hooks:
 - after_wipe(user, before, keep): /clear or /restart emptied the person's Telegram chat; empty the
   add-in's own chats too, up to before (a Unix time), but for the message ids in keep, still on
   their way to the assistant (router/work.py).
+- after_resume(user, transcript): the person went back to a past conversation (/resume), whose
+  transcript that is; their chats stay as they are (router/work.py).
 - menu_commands() -> [{"command": ..., "description": ...}]: entries the add-in adds to the bot's command
   menu, after the core's (router/desk.py).
 - tg_commands() -> {name: fn(tg, args)}: commands the add-in adds to `tg` (bin/tg). fn's docstring

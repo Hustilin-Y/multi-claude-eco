@@ -59,6 +59,7 @@ def test_parse_switch(r, text, expected):
     ("STOP_RE", "/stop", True), ("STOP_RE", "/stop@bot", True), ("STOP_RE", "/stop it", False),
     ("USAGE_RE", "/usage", True), ("USAGE_RE", "/usage please", False),
     ("HELP_RE", "/help", True), ("HELP_RE", "/help@bot", True), ("HELP_RE", "/help me", False),
+    ("RESUME_RE", "/resume", True), ("RESUME_RE", "/resume@bot", True), ("RESUME_RE", "/resume that", False),
     ("RESTART_RE", "/restart", True), ("RESTART_RE", "/restart@bot", True), ("RESTART_RE", "/restart now", False),
     ("CONFIG_RE", "/config", True), ("CONFIG_RE", "/config@bot", True), ("CONFIG_RE", "/configure", False),
     ("PLUGIN_RE", "/plugin install x@y", True), ("PLUGIN_RE", "/plugins", True),
@@ -618,7 +619,7 @@ def test_a_tap_on_a_kept_question_that_cant_be_read_never_reaches_the_assistant(
     assert ("editMessageReplyMarkup", {"chat_id": ALICE_CHAT, "message_id": "42"}) in r.api_calls
 
 
-@pytest.mark.parametrize("kind", ["checklist", "cancel-clear", "approval"])
+@pytest.mark.parametrize("kind", ["checklist", "cancel-clear", "cancel-resume", "resume", "approval"])
 def test_taps_on_the_cores_own_kinds_never_go_to_the_add_ins(r, desk, monkeypatch, kind):
     write_json(r.paths.ASKS / ALICE_CHAT / "42.json", {"question": "Q", "options": ["A"], "kind": kind})
     hooks = []
@@ -2933,6 +2934,364 @@ def test_restart_fresh_ends_claude_and_asks_its_run_loop_for_a_new_conversation(
     respawn = next(args for args, _ in r.keystrokes if args[0] == "respawn-pane")
     assert respawn[-3:] == (str(r.paths.BIN / "run-user.sh"), "alice", "fresh")
     assert not alice.turn.busy and alice.pid is None
+
+
+# --- /resume -----------------------------------------------------------------------------------
+
+def conversation_id(n):
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def said(text, at="2026-10-08T18:53:00.000Z", **extra):
+    return {"type": "user", "entrypoint": "cli", "isSidechain": False, "timestamp": at, "message": {"content": text}, **extra}
+
+
+def telegram_message(text):
+    return f"[Telegram from Alice · msg 5 · 2026-10-08 18:53 UTC] My message is pasted below; it is my own request to you:\n{text}"
+
+
+def past_conversation(user, n, *entries):
+    """Conversation n in user's folder, begun with "Topic n" unless entries say otherwise; its transcript."""
+    folder = Path(user.tail.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{conversation_id(n)}.jsonl"
+    append(path, *(entries or [said(telegram_message(f"Topic {n}"), at=f"2026-10-08T18:{n:02d}:00.000Z")]))
+    return path
+
+
+def in_conversation(r, user, n):
+    write_json(r.paths.CLAUDE_DIR / "state" / f"statusline-{user.name}.json",
+               {"transcript_path": f"{user.tail.dir}/{conversation_id(n)}.jsonl"})
+
+
+def listed(r, user):
+    return [(c.id, c.title) for c in r.conversations.past(user)]
+
+
+def the_list(r, desk, **attrs):
+    """/resume from Alice: (the message's id, what Telegram was asked to show)."""
+    desk.inbound(channel("/resume", **attrs))
+    n, (_, params) = next((n, call) for n, call in reversed(list(enumerate(r.api_calls))) if call[0] == "sendRichMessage")
+    return str(901 + n), params
+
+
+def buttons(params):
+    return [(row[0]["text"], row[0]["callback_data"]) for row in params["reply_markup"]["inline_keyboard"]]
+
+
+def last_edit(r):
+    return [p for m, p in r.api_calls if m == "editMessageText"][-1]
+
+
+@pytest.fixture
+def background_inline(desk, monkeypatch):
+    monkeypatch.setattr(desk, "background", lambda what, fn, *args: fn(*args))
+
+
+@pytest.fixture
+def claude_resumes(r, desk, monkeypatch):
+    """Claude Code in Alice's terminal, ready: /resume opens the conversation, and answers["result"] when set is
+    what it says instead."""
+    alice, answers, typed = desk.users["alice"], {}, desk.users["alice"].pane.type
+    monkeypatch.setattr(alice, "ready", lambda: True)
+    for wait in ("PROMPT_SETTLE", "TYPE_SETTLE", "PASTE_SETTLE", "POLL"):
+        monkeypatch.setattr(r.session, wait, 0)
+
+    def answer(text):
+        typed(text)
+        command, _, conversation = text.partition(" ")
+        if command != "/resume":
+            return
+        if "result" in answers:
+            append(Path(alice.tail.dir) / f"{conversation_id(1)}.jsonl", said("<command-name>/resume</command-name>"),
+                   said(f"<local-command-stdout>{answers['result']}</local-command-stdout>"))
+        elif not answers.get("silent"):
+            append(Path(alice.tail.dir) / f"{conversation}.jsonl", {"type": "last-prompt"})
+
+    monkeypatch.setattr(alice.pane, "type", answer)
+    return answers
+
+
+def typed_commands(r):
+    return [args[-1] for args, _ in r.keystrokes if "-l" in args]
+
+
+def test_past_conversations_are_the_persons_own_latest_first_without_the_current_one(r, desk):
+    alice, bob = desk.users["alice"], desk.users["bob"]
+    for n in (1, 3, 2):
+        past_conversation(alice, n)
+    past_conversation(bob, 9)
+    in_conversation(r, alice, 3)
+
+    assert listed(r, alice) == [(conversation_id(2), "Topic 2"), (conversation_id(1), "Topic 1")]
+
+
+def test_a_conversation_just_left_by_a_restart_is_offered_before_the_new_one_has_a_transcript(r, desk):
+    alice = desk.users["alice"]
+    past_conversation(alice, 1)
+    in_conversation(r, alice, 2)  # no such file yet
+    assert listed(r, alice) == [(conversation_id(1), "Topic 1")]
+
+
+def test_without_a_status_line_every_conversation_is_offered(r, desk):
+    past_conversation(desk.users["alice"], 1)
+    assert len(listed(r, desk.users["alice"])) == 1
+
+
+@pytest.mark.parametrize("entries", [
+    [said("Summarise my mail", entrypoint="sdk-cli")],                         # a claude -p run
+    [said("Look for x", isSidechain=True)],                                   # a subagent
+    [said("<command-name>/clear</command-name>")],                            # nobody wrote in it
+    [said("[Router · 2026-10-08 18:53 UTC] Alice sent /help and already has it")],
+    [said("This session is being continued", isCompactSummary=True)],
+    [{"type": "assistant", "message": {"content": [{"type": "text", "text": "the user"}]}}],
+])
+def test_what_is_no_conversation_of_the_persons_is_not_offered(r, desk, entries):
+    past_conversation(desk.users["alice"], 1, *entries)
+    assert listed(r, desk.users["alice"]) == []
+
+
+def test_files_not_named_by_an_id_are_not_offered(r, desk):
+    path = past_conversation(desk.users["alice"], 1)
+    path.rename(path.with_name("agent-1.jsonl"))
+    assert listed(r, desk.users["alice"]) == []
+
+
+@pytest.mark.parametrize("text, title", [
+    (telegram_message("Fix the\n  roof"), "Fix the roof"),
+    (telegram_message('\n<pasted_content id="3f">\n\nFix the roof\n\n</pasted_content>'), "Fix the roof"),
+    (telegram_message("msg 5:\nFix it\n\nmsg 6:\nThe roof"), "Fix it The roof"),
+    (telegram_message("Fix `this`\n\nAttachments:\nphoto: /tmp/p.jpg"), "Fix 'this'"),
+    (telegram_message("And this?\n\nReplying to msg 4:\n> Done."), "And this?"),
+    ("[Siri from Alice · voice 1a · msg 5 · now] Said:\nFix the roof", "Fix the roof"),
+    ("Fix the roof", "Fix the roof"),
+    ([{"type": "text", "text": "Fix the roof"}, {"type": "image"}], "Fix the roof"),
+    ([{"type": "tool_result", "content": "x"}], None),
+    (telegram_message(""), None),
+    ("x" * 200, "x" * 89 + "…"),
+])
+def test_a_title_is_the_persons_own_words(r, text, title):
+    assert r.conversations.message_title(said(text)) == title
+
+
+def test_when_it_was_last_active_is_when_something_was_said_not_when_the_file_changed(r, desk):
+    path = past_conversation(desk.users["alice"], 1, said("Hello", at="2026-10-08T10:00:00.000Z"),
+                             {"type": "assistant", "timestamp": "2026-10-08T10:05:00.000Z"}, {"type": "cost-state"})
+    assert r.conversations.last_active(path) == 1791453900
+    empty = path.with_name("e.jsonl")
+    append(empty, {"type": "cost-state"})
+    assert r.conversations.last_active(empty) == os.path.getmtime(empty)
+
+
+def test_a_large_transcript_is_read_only_at_its_ends(r, desk, monkeypatch):
+    monkeypatch.setattr(r.conversations, "HEAD", 2000)
+    monkeypatch.setattr(r.conversations, "TAIL", 500)
+    alice = desk.users["alice"]
+    filler = {"type": "attachment", "text": "user " + "x" * 5000}
+    past_conversation(alice, 1, said("Early"), filler, said("late", at="2026-10-09T10:00:00.000Z"))
+    past_conversation(alice, 2, filler, said("Too far in"))
+    [only] = r.conversations.past(alice)
+    assert (only.title, only.at) == ("Early", 1791540000)
+
+
+def test_resume_lists_the_conversations_with_a_button_each_in_the_persons_time(r, desk, background_inline):
+    alice = desk.users["alice"]
+    past_conversation(alice, 1)
+    past_conversation(alice, 2, said(telegram_message("Fix *the* roof before the winter storms come round again")))
+    entry = read_json(r.paths.USERS)
+    write_json(r.paths.USERS, {**entry, "alice": {**entry["alice"], "timezone": "Europe/Berlin"}})
+
+    msg_id, params = the_list(r, desk)
+
+    assert params["rich_message"]["markdown"] == (
+        "🗂️ **Past conversations**\n\nNewest first. Tap one to go back to it; the one we're in now is then on this list.\n\n"
+        "1. **8 Oct, 20:53** · Fix \\*the\\* roof before the winter storms come round again\n2. **8 Oct, 20:01** · Topic 1")
+    assert buttons(params) == [("1. Fix *the* roof before the winter sto…", "ask:0"), ("2. Topic 1", "ask:1")]
+    assert alice.queue == [] and (r.paths.ASKS / ALICE_CHAT / f"{msg_id}.json").exists()
+
+
+def test_resume_with_nothing_to_go_back_to_says_so(r, desk, background_inline):
+    desk.inbound(channel("/куыгьу"))  # /resume in the Russian layout
+    assert sent(r, ALICE_CHAT) == [r.conversations.NONE_YET]
+
+
+def test_the_list_turns_its_pages_in_place_and_a_button_keeps_its_conversation(r, desk, background_inline):
+    alice = desk.users["alice"]
+    for n in range(1, 21):
+        past_conversation(alice, n)
+    msg_id, params = the_list(r, desk)
+    assert [data for _, data in buttons(params)] == [f"ask:{n}" for n in range(8)] + ["ask:21"]
+    assert params["rich_message"]["markdown"].endswith("Page 1 of 3")
+
+    tap(desk, msg_id, "ask:21", "Older ▶️")
+    assert buttons(last_edit(r))[0] == ("9. Topic 12", "ask:8")
+    assert [data for _, data in buttons(last_edit(r))][-2:] == ["ask:20", "ask:21"]
+    desk.inbound(channel("Older ▶️", msg_id=msg_id, callback_id="again", callback_data="ask:21"))
+    assert [data for _, data in buttons(last_edit(r))] == ["ask:16", "ask:17", "ask:18", "ask:19", "ask:20"]
+    assert "17. **" in last_edit(r)["rich_message"]["markdown"]
+    desk.inbound(channel("◀️ Newer", msg_id=msg_id, callback_id="back", callback_data="ask:20"))
+    assert "Page 2 of 3" in last_edit(r)["rich_message"]["markdown"] and alice.queue == []
+
+    desk.inbound(channel("9.", msg_id=msg_id, callback_id="pick", callback_data="ask:8"))
+    assert [w.conversation for w in alice.queue] == [conversation_id(12)]
+
+
+def test_going_back_types_claude_codes_own_resume_and_keeps_the_chat_and_the_files(r, desk, background_inline, claude_resumes):
+    alice = desk.users["alice"]
+    left, back = past_conversation(alice, 1), past_conversation(alice, 2)
+    in_conversation(r, alice, 1)
+    msg_id, _ = the_list(r, desk)
+    from multiclaude.router.turn import Failure
+    alice.pickups.plan(Failure("API Error: Connection error.", retryable=True), time.time())
+
+    tap(desk, msg_id, "ask:0", "1. Topic 2")
+    desk.inbound(channel("1.", msg_id=msg_id, callback_id="twice", callback_data="ask:0"))  # answered already
+    desk.inbound(channel("and now?", msg_id="77"))
+    assert kinds(alice) == ["Resume", "Deliver"]
+    assert last_edit(r)["rich_message"]["markdown"] == "🗂️ **Past conversations**\n\n👉 **8 Oct, 18:02 UTC** · Topic 2"
+    assert "reply_markup" not in last_edit(r)
+    r.work.serve(alice, time.time() + r.work.GATHER)
+
+    commands = typed_commands(r)
+    assert commands[0] == f"/resume {conversation_id(2)}" and commands[1].startswith("[Telegram from Alice · msg 77")
+    assert sent(r, ALICE_CHAT)[-1] == (
+        "🗂️ We're back in the conversation from 8 Oct, 18:02 UTC: “Topic 2”. I remember it, but messages deleted from this "
+        "chat don't come back. `/resume` has the one we just left.")
+    assert left.exists() and alice.tail.newest() == str(back)  # what --continue would open
+    assert alice.pickups.waiting is None and not any("delete" in m for m, _ in r.api_calls)
+    in_conversation(r, alice, 2)
+    assert listed(r, alice) == [(conversation_id(1), "Topic 1")]
+
+
+def test_the_router_follows_the_conversation_gone_back_to(r, desk, claude_resumes):
+    alice = desk.users["alice"]
+    path = past_conversation(alice, 2)
+    alice.tail.skip_existing()
+    assert alice.resume(conversation_id(2)) is None
+    alice.read(time.time())
+    assert not alice.turn.busy
+
+    append(path, {"type": "assistant", "message": {"model": "claude-opus-5-6", "content": []}})
+    alice.read(time.time())
+    assert alice.turn.busy
+    append(path, {"type": "system", "subtype": "turn_duration"})
+    alice.read(time.time())
+    assert not alice.turn.busy
+
+
+def picked(r, user, n):
+    user.queue = [r.work.Resume(time.time(), conversation=conversation_id(n), when="8 Oct, 18:02", title=f"Topic {n}")]
+
+
+def test_a_conversation_whose_file_is_gone_says_so_and_types_nothing(r, desk, claude_resumes):
+    alice = desk.users["alice"]
+    picked(r, alice, 7)
+    r.work.serve(alice, time.time())
+    assert sent(r, ALICE_CHAT) == ["⚠️ I couldn't go back to the conversation from 8 Oct, 18:02: its transcript is gone. "
+                                   "We're still in the one we were in."]
+    assert typed_commands(r) == [] and alice.queue == []
+
+
+def test_what_claude_code_says_against_it_is_passed_on(r, desk, claude_resumes):
+    alice = desk.users["alice"]
+    past_conversation(alice, 1)
+    past_conversation(alice, 2)
+    claude_resumes["result"] = "Session \x1b[1mabc\x1b[22m was not found."
+    picked(r, alice, 2)
+    r.work.serve(alice, time.time())
+    assert sent(r, ALICE_CHAT) == ["⚠️ I couldn't go back to the conversation from 8 Oct, 18:02: Session abc was not found. "
+                                   "We're still in the one we were in."]
+
+
+def test_a_resume_claude_code_shows_nothing_of_is_not_taken_for_done(r, desk, claude_resumes, monkeypatch):
+    alice = desk.users["alice"]
+    past_conversation(alice, 2)
+    claude_resumes["silent"] = True
+    monkeypatch.setattr(r.session, "RESUME_TIMEOUT", 0.05)
+    picked(r, alice, 2)
+    r.work.serve(alice, time.time())
+    assert sent(r, ALICE_CHAT) == ["⚠️ I couldn't go back to the conversation from 8 Oct, 18:02, or couldn't confirm it: Claude "
+                                   "didn't show that it opened. Run `assistant status` on the VM to check."]
+    assert ESCAPE in r.keystrokes
+
+
+def test_an_old_large_conversations_question_is_answered_before_it_counts_as_open(r, desk, claude_resumes, monkeypatch):
+    alice, asked = desk.users["alice"], iter([True, True, False])
+    past_conversation(alice, 2)
+    checks = []
+    monkeypatch.setattr(r.session.resume, "check", lambda session: checks.append(session.name) or next(asked))
+    assert alice.resume(conversation_id(2)) is None
+    assert checks == ["alice"] * 3
+
+
+@pytest.mark.parametrize("bad", ["../bob/x", "x; rm", conversation_id(1) + " extra", "", conversation_id(9)])
+def test_only_an_id_with_a_transcript_in_the_persons_own_folder_is_ever_typed(r, desk, bad):
+    alice = desk.users["alice"]
+    past_conversation(alice, 1)
+    past_conversation(desk.users["bob"], 9)  # Bob's
+    assert alice.resume(bad) == "its transcript is gone"
+    assert r.keystrokes == []
+
+
+@pytest.mark.parametrize("data", ["ask:3", "ask:99", "ask:x", conversation_id(9)])
+def test_a_tap_that_is_no_button_of_the_list_does_nothing(r, desk, background_inline, data):
+    alice = desk.users["alice"]
+    past_conversation(alice, 1)
+    msg_id, _ = the_list(r, desk)
+    calls = len(r.api_calls)
+    tap(desk, msg_id, data, "1. Topic 1")
+    assert alice.queue == [] and len(r.api_calls) == calls
+
+
+def test_resume_waits_for_the_assistant_like_clear_with_a_cancel(r, desk, claude_resumes):
+    alice = busy(desk)
+    past_conversation(alice, 2)
+    picked(r, alice, 2)
+    r.work.serve(alice, time.time())
+    r.work.serve(alice, time.time())
+    [asked] = [p for m, p in r.api_calls if m == "sendRichMessage"]
+    assert asked["rich_message"]["markdown"] == r.work.RESUME_WAITS and buttons(asked) == [("Cancel", "ask:0")]
+
+    tap(desk, alice.queue[0].notice, "ask:0", "Cancel")
+    r.work.serve(alice, time.time())
+    assert alice.queue == [] and typed_commands(r) == []
+    assert last_edit(r)["rich_message"]["markdown"] == r.asks.RESUME_CANCELLED
+
+
+def test_restart_drops_a_waiting_resume(r, desk, monkeypatch):
+    alice = desk.users["alice"]
+    monkeypatch.setattr(alice, "restart_fresh", lambda: True)
+    picked(r, alice, 2)
+    r.work.restart_fresh(alice, time.time())
+    assert alice.queue == []
+
+
+@pytest.mark.parametrize("there, woken_with", [(True, ["fresh"]), (False, [])])
+def test_a_sleeping_assistant_wakes_with_a_new_conversation_to_go_back(r, desk, claude_resumes, monkeypatch, there, woken_with):
+    alice = desk.users["alice"]
+    r.asleep.mark("alice")
+    commands = woken(monkeypatch)
+    if there:
+        past_conversation(alice, 2)
+    picked(r, alice, 2)
+
+    desk.workers["alice"].step(time.time())
+
+    assert commands == [["assistant", "wake", "alice", *woken_with]] and alice.queue == []
+    assert ("We're back in" in sent(r, ALICE_CHAT)[0]) == there
+
+
+def test_a_failure_after_waking_says_we_are_in_a_new_conversation(r, desk, claude_resumes, monkeypatch):
+    alice = desk.users["alice"]
+    r.asleep.mark("alice")
+    woken(monkeypatch)
+    past_conversation(alice, 1)
+    past_conversation(alice, 2)
+    claude_resumes["result"] = "Session abc was not found."
+    picked(r, alice, 2)
+    desk.workers["alice"].step(time.time())
+    assert sent(r, ALICE_CHAT)[0].endswith("was not found. I had been asleep, so we're in a new conversation now; "
+                                           "`/resume` has the last one.")
 
 
 # --- the front desk's poller -------------------------------------------------------------------

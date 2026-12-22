@@ -1,6 +1,7 @@
 """One Claude Code session in tmux: its transcript, its terminal, and its claude process."""
 import collections
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -23,6 +24,7 @@ TYPE_SETTLE = 0.5         # between typing a command and pressing Enter
 PASTE_SETTLE = 0.3        # between pasting a message and pressing Enter
 SCREEN_POLL = 0.3
 CLEAR_TIMEOUT = 30        # for /clear to start a new transcript
+RESUME_TIMEOUT = 120      # for /resume to open a conversation, however large
 STOP_TIMEOUT = 10         # for Escape to stop the turn
 COMMAND_TIMEOUT = 30      # for a slash command's result to show up in the transcript
 PICKER_TIMEOUT = 5.0      # for the /model picker or /effort slider to open
@@ -36,6 +38,9 @@ UPGRADE_QUIET = 5 * 60    # a session must have been quiet this long before it's
 # process is never restarted.
 YOUNGEST_RESTART = 60
 SHELL_SNAPSHOT = "/.claude/shell-snapshots/"  # in the command line of every Bash tool command
+# Claude Code's ids for conversations, which name their transcripts. Only one is ever typed after /resume.
+CONVERSATION_ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")  # the colours in what a command answers
 SCREENS_KEPT = 20         # saved screens per session; older ones are deleted
 
 
@@ -372,6 +377,50 @@ class Session:
             time.sleep(POLL)
         log(f"{self.name}: no new transcript after /clear")
         return False
+
+    def transcript_of(self, conversation):
+        """The transcript of a conversation in this person's own folder, or None when there is none."""
+        path = f"{self.tail.dir}/{conversation}.jsonl"
+        return path if CONVERSATION_ID_RE.fullmatch(conversation) and os.path.isfile(path) else None
+
+    def resume(self, conversation):
+        """Type Claude Code's own /resume with the conversation's id, which opens it in the running
+        process: no flag for run-user.sh or an isolated person's launcher to pass on. Confirmed by what
+        Claude Code writes to its transcript as it opens it, and the message box back on screen. Returns
+        the problem ("" when Claude Code showed nothing at all), or None once it's open."""
+        path, sizes = self.transcript_of(conversation), self.tail.sizes()
+        if path is None:
+            return "its transcript is gone"
+        try:
+            self.enter(f"/resume {conversation}")
+            deadline = time.time() + RESUME_TIMEOUT
+            while time.time() < deadline:
+                if (result := self.tail.command_result("/resume", sizes)) is not None:
+                    log(f"{self.name}: /resume {conversation}: {result}")
+                    return ANSI_RE.sub("", result)
+                # Should an old, large one ask how to resume it, that is answered first.
+                if not resume.check(self) and os.path.getsize(path) > sizes.get(path, 0) and self.message_box_shown():
+                    self.resumed(path)
+                    return None
+                time.sleep(POLL)
+            self.save_screen("resume")
+            self.pane.press("Escape")  # should something have opened, the next message mustn't land in it
+        except (subprocess.SubprocessError, OSError) as e:
+            log(f"{self.name}: /resume failed: {e}")
+            return ""
+        log(f"{self.name}: no sign that /resume {conversation} opened it")
+        return ""
+
+    def resumed(self, path):
+        """The conversation in path is open. Its transcript is touched: Claude Code writes to the one it
+        leaves last, and were claude killed before the next message, --continue, which takes the newest,
+        would go back to that one."""
+        self.turn.reset()
+        log(f"{self.name}: went back to the conversation {os.path.basename(path)}")
+        try:
+            os.utime(path)
+        except OSError as e:  # an isolated person's files are another Linux user's
+            log(f"{self.name}: can't mark it as the newest: {e}")
 
     def shell_pid(self):
         """The pid of the shell its assistant runs in, or None when tmux can't say."""

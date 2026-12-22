@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from multiclaude import jsonfile, paths
+from multiclaude import jsonfile, paths, questions
 from multiclaude.log import log
 from multiclaude.router import relay_entrance
 from multiclaude.telegram import split_text
@@ -251,13 +251,14 @@ def with_code(text, copy):
     return text + "".join(f"\n`{item}`" for item in copy if item not in text)
 
 
-def question_blocks(question, options, choice=None):
-    """A question with one button per option (action "ask:<n>"), or with the choice made."""
+def question_blocks(question, options, choice=None, shown=None):
+    """A question with one button per option (action "ask:<n>"), or only for the options whose numbers
+    are in shown, or with the choice made."""
     blocks = [{"type": "markdown", "text": question}]
     if choice is not None:
         return blocks + [{"type": "markdown", "text": f"👉 {choice}"}]
     buttons = [{"type": "button", "action_id": f"ask:{n}", "value": str(n),
-                "text": {"type": "plain_text", "text": option[:75], "emoji": True}} for n, option in enumerate(options)]
+                "text": {"type": "plain_text", "text": options[n][:75], "emoji": True}} for n in questions.numbers(options, shown)]
     return blocks + [{"type": "actions", "block_id": "ask", "elements": buttons}]
 
 

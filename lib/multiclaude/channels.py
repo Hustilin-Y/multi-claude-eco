@@ -21,9 +21,14 @@ class Chat(ABC):
         """Post text (the router's plain text, with `code`); copy: what the person may paste next."""
 
     @abstractmethod
-    def ask(self, question, options, kind):
-        """A question of the router's own, with one button per option; router/asks.py hears the
-        tap. Its message id, or None if it couldn't be sent."""
+    def ask(self, question, options, kind, shown=None, **more):
+        """A question of the router's own, with one button per option, or only for the options whose
+        numbers are in shown; router/asks.py hears the tap. more: what else to keep with it
+        (questions.save). Its message id, or None if it couldn't be sent."""
+
+    @abstractmethod
+    def redraw(self, message_id, question, options, shown=None):
+        """Replace the text and the buttons of a question asked before."""
 
     @abstractmethod
     def edit(self, message_id, text):
@@ -42,22 +47,26 @@ class TelegramChat(Chat):
     def send(self, text, copy=(), quiet=False):
         return telegram.send(self.id, text, copy, **({"disable_notification": True} if quiet else {}))
 
-    def ask(self, question, options, kind):
+    def ask(self, question, options, kind, shown=None, **more):
         result = telegram.api("sendRichMessage", chat_id=self.id, rich_message={"markdown": question},
-                              reply_markup=questions.option_buttons(options))
+                              reply_markup=questions.option_buttons(options, shown))
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if message_id:
             telegram.ChatHistory(self.id).remember(message_id)
-            keep_question(paths.ASKS / str(self.id), message_id, question, options, kind)
+            keep_question(paths.ASKS / str(self.id), message_id, question, options, kind, **more)
         return message_id
+
+    def redraw(self, message_id, question, options, shown=None):
+        telegram.api("editMessageText", chat_id=self.id, message_id=message_id, rich_message={"markdown": question},
+                     reply_markup=questions.option_buttons(options, shown))
 
     def edit(self, message_id, text):
         telegram.api("editMessageText", chat_id=self.id, message_id=message_id, rich_message={"markdown": text})
 
 
-def keep_question(folder, message_id, question, options, kind):
+def keep_question(folder, message_id, question, options, kind, **more):
     """Keep a question of the router's own, so a tap on it is understood (questions.save)."""
     try:
-        questions.save(folder, message_id, question, options, kind)
+        questions.save(folder, message_id, question, options, kind, **more)
     except OSError as e:
         log(f"can't save question {message_id}, so a tap on it won't be understood: {e}")

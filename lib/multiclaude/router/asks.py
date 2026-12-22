@@ -1,9 +1,9 @@
 """Taps on question buttons: `tg ask` questions (kept in paths.ASKS), whose choice the router shows
 on the question at once and then types into the assistant that asked, the router's own questions
-(approval dialogs, the Cancel under a waiting /clear), which it answers itself, `tg checklist`
+(approval dialogs, the Cancel under a waiting /clear or /resume, the list of past conversations), which it answers itself, `tg checklist`
 items, which it ticks or unticks itself, and questions of kinds an add-in keeps, which go to that
 add-in (question_tapped) and never to an assistant. An add-in that brings another
-app answers taps there with the same steps: clear_cancel_tapped, full_label, save_answer and
+app answers taps there with the same steps: own_question_tapped, full_label, save_answer and
 deliver_choice."""
 import re
 import threading
@@ -12,12 +12,16 @@ from collections import defaultdict
 from multiclaude import addons, crosschat, jsonfile, paths, questions, telegram
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import approvals, work
+from multiclaude.router import approvals, conversations, work
 from multiclaude.router import inbound as messages
 
 BUTTON_RE = re.compile(r"ask:(\d+)")
 CLEAR_CANCELLED = "↩️ Cancelled: your context and our chat stay as they are."
 CLEAR_TOO_LATE = "⌛ Too late: the clear had already started."
+RESUME_CANCELLED = "↩️ Cancelled: we stay in this conversation."
+RESUME_TOO_LATE = "⌛ Too late: I was already going back to it."
+CANCEL_ANSWERS = {questions.CANCEL_CLEAR: (CLEAR_CANCELLED, CLEAR_TOO_LATE),
+                  questions.CANCEL_RESUME: (RESUME_CANCELLED, RESUME_TOO_LATE)}  # (in time, too late)
 # One lock per checklist message, so its buttons are redrawn one at a time, each from the saved state.
 CHECKLIST_LOCKS = defaultdict(threading.Lock)
 
@@ -51,8 +55,7 @@ def answer(user, tap, now, to=None):
     if ask.get("answer") is not None:
         log(f"{user.name}: question {msg_id} was already answered; ignoring a tap on {tap.text!r}")
         return
-    if kind == questions.CANCEL_CLEAR:
-        clear_cancel_tapped(user, TelegramChat(user.chat_id), path, ask, msg_id)
+    if own_question_tapped(user, TelegramChat(user.chat_id), path, ask, msg_id, tap, now):
         return
     label = full_label(ask.get("options") or [], tap.attrs.get("callback_data", ""), tap.text)
     question = ask.get("question")
@@ -86,11 +89,26 @@ def deliver_choice(user, tap, question, label, tool, now):
     log(f"{user.name}: button {label!r} on question {msg_id} queued for delivery")
 
 
-def clear_cancel_tapped(user, chat, path, ask, msg_id):
-    """A tap on the Cancel under a waiting /clear: it's dropped, unless it has already started."""
-    in_time = work.cancel_clear(user, msg_id)
-    log(f"{user.name}: /clear {'cancelled' if in_time else 'not cancelled: it had already started'}")
-    telegram.later(chat.edit, msg_id, CLEAR_CANCELLED if in_time else CLEAR_TOO_LATE)
+def own_question_tapped(user, chat, path, ask, msg_id, tap, now):
+    """Answer a tap on one of the router's own questions that are asked in any app (chat): the Cancel
+    under a waiting /clear or /resume, and the list of past conversations. Whether it was one."""
+    kind = ask.get("kind")
+    if kind in questions.CANCELS:
+        cancel_tapped(user, chat, path, ask, msg_id)
+    elif kind == questions.RESUME:
+        m = BUTTON_RE.fullmatch(tap.attrs.get("callback_data", ""))
+        conversations.tapped(user, chat, path, ask, msg_id, int(m[1]) if m else None, now)
+    else:
+        return False
+    return True
+
+
+def cancel_tapped(user, chat, path, ask, msg_id):
+    """A tap on the Cancel under a waiting /clear or /resume: it's dropped, unless it has already started."""
+    in_time = work.cancel_waiting(user, msg_id)
+    log(f"{user.name}: {ask['kind']}: {'cancelled' if in_time else 'not cancelled: it had already started'}")
+    cancelled, too_late = CANCEL_ANSWERS[ask["kind"]]
+    telegram.later(chat.edit, msg_id, cancelled if in_time else too_late)
     save_answer(user, path, ask, msg_id, "cancelled" if in_time else "too late")
 
 

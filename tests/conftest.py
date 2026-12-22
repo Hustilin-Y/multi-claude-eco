@@ -463,9 +463,9 @@ def r(tmp_path, monkeypatch):
     """The router's modules with every location in tmp_path, and tmux and the Bot API recorded."""
     fresh_multiclaude_in(tmp_path, monkeypatch)
     from multiclaude import access, asleep, paths, telegram, tmux
-    from multiclaude.router import (about, asks, claude_ui, desk, hibernate, inbound, limits, plugins, poller, recovery,
+    from multiclaude.router import (about, asks, claude_ui, conversations, desk, hibernate, inbound, limits, plugins, poller, recovery,
                                     rich, session, switching, telegram_entrance, updates, upgrade, usage, work)
-    r = SimpleNamespace(paths=paths, telegram=telegram, tmux=tmux, about=about, asks=asks, claude_ui=claude_ui, desk=desk,
+    r = SimpleNamespace(paths=paths, telegram=telegram, tmux=tmux, about=about, asks=asks, claude_ui=claude_ui, conversations=conversations, desk=desk,
                         asleep=asleep, hibernate=hibernate, access=access, entrance=telegram_entrance, updates=updates,
                         rich=rich,
                         messages=inbound, limits=limits, plugins=plugins, poller=poller, recovery=recovery, session=session,

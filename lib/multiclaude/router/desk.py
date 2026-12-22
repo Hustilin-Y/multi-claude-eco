@@ -14,8 +14,8 @@ from multiclaude import addons, background, bot, config, jsonfile, paths, telegr
 from multiclaude import users as registry
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import (about, asks, hibernate, limits, mcp_login, panel, plugins, poller, recovery, relay_entrance,
-                                switching, telegram_entrance, usage, work)
+from multiclaude.router import (about, asks, conversations, hibernate, limits, mcp_login, panel, plugins, poller, recovery,
+                                relay_entrance, switching, telegram_entrance, usage, work)
 from multiclaude.router import inbound as messages
 from multiclaude.router.session import Session
 from multiclaude.router.upgrade import Upgrader
@@ -320,6 +320,9 @@ class Desk:
             self.stop(user)
         elif messages.RESTART_RE.fullmatch(text):
             self.restart(user)
+        elif messages.RESUME_RE.fullmatch(text):
+            log(f"{user.name}: /resume requested")
+            self.background("listing the past conversations", conversations.offer, user, user.reply_to)
         elif messages.USAGE_RE.fullmatch(text):
             in_background(self.send_usage, user)  # it may fetch the plan's limits first
         elif messages.HELP_RE.fullmatch(text):

@@ -19,15 +19,22 @@ class SlackChat(Chat):
             log(f"Slack: {e}")
             return None
 
-    def ask(self, question, options, kind):
+    def ask(self, question, options, kind, shown=None, **more):
         try:
             ts = api.bot().call("chat.postMessage", channel=self.id, text=question,
-                                blocks=api.question_blocks(question, options))["ts"]
+                                blocks=api.question_blocks(question, options, shown=shown))["ts"]
         except api.SlackError as e:
             log(f"Slack: {e}")
             return None
-        keep_question(api.asks_folder(self.id), ts, question, options, kind)
+        keep_question(api.asks_folder(self.id), ts, question, options, kind, **more)
         return ts
+
+    def redraw(self, ts, question, options, shown=None):
+        try:
+            api.bot().call("chat.update", channel=self.id, ts=ts, text=question,
+                           blocks=api.question_blocks(question, options, shown=shown))
+        except api.SlackError as e:
+            log(f"Slack: {e}")
 
     def edit(self, ts, text):
         try:

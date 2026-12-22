@@ -3,11 +3,12 @@ router's answers going back to Slack, `slack ask` questions, wiping a DM, signin
 clips. Nothing here reaches Slack."""
 import json
 import time
+from pathlib import Path
 
 import pytest
 
-from conftest import (ALICE_CHAT, ALICE_DM, ALICE_SLACK, BOB_CHAT, RELAY, channel, fresh_multiclaude, sent, slack_dm,
-                      slack_posts)
+from conftest import (ALICE_CHAT, ALICE_DM, ALICE_SLACK, BOB_CHAT, RELAY, append, channel, fresh_multiclaude, read_json, sent,
+                      slack_dm, slack_posts)
 
 
 @pytest.fixture
@@ -314,6 +315,32 @@ def test_a_clear_on_slack_that_waits_offers_cancel_there(r, slack_desk):
     assert (update["ts"], update["text"]) == (notice, r.asks.CLEAR_CANCELLED)
     assert alice.queue[0].cancelled
 
+
+
+def test_resume_on_slack_lists_turns_the_page_and_takes_the_pick_there(r, slack_desk, monkeypatch):
+    monkeypatch.setattr(slack_desk, "background", lambda what, fn, *args: fn(*args))
+    alice = slack_desk.users["alice"]
+    folder = Path(alice.tail.dir)
+    folder.mkdir(parents=True)
+    ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(10)]
+    for n, conversation in enumerate(ids):
+        append(folder / f"{conversation}.jsonl", {"type": "user", "timestamp": f"2026-10-08T18:{n:02d}:00.000Z",
+                                                  "message": {"content": f"Topic {n}"}})
+    slack_desk.relay_inbound({"type": "slash_commands", "payload": {
+        "command": "/resume", "text": "", "user_id": ALICE_SLACK, "channel_id": ALICE_DM, "trigger_id": "T5"}})
+    [(ts, posted)] = [(path.stem, read_json(path)) for path in (r.paths.ASKS / f"slack-{ALICE_DM}").iterdir()]
+    assert posted["kind"] == "resume"
+
+    def press(n, at):
+        slack_desk.relay_inbound({"type": "interactive", "payload": {
+            "type": "block_actions", "user": {"id": ALICE_SLACK}, "channel": {"id": ALICE_DM}, "message": {"ts": ts},
+            "actions": [{"action_id": f"ask:{n}", "action_ts": at, "text": {"type": "plain_text", "text": "x"}}]}})
+
+    press(11, "9.1")  # Older
+    [turned] = [p for m, p in r.slack_calls if m == "chat.update"]
+    assert [b["action_id"] for b in turned["blocks"][-1]["elements"]] == ["ask:8", "ask:9", "ask:10"]
+    press(9, "9.2")
+    assert [w.conversation for w in alice.queue] == [ids[0]]
 
 
 def test_help_on_slack_lists_what_slack_takes_and_is_answered_there(r, slack_desk):
