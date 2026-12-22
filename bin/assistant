@@ -300,6 +300,7 @@ cmd_pair() {
       "" "**Commands**" \
       '- `/clear`: start a fresh conversation and delete our recent messages' \
       '- `/restart`: restart my session with a new conversation, a harder `/clear`' \
+      '- `/resume`: go back to a past conversation, from a list' \
       '- `/stop`: stop what I'"'"'m doing, like Esc in the terminal' \
       '- `/usage`: how much I'"'"'ve used' \
       '- `/model`, `/effort`: show or switch my model and effort' \

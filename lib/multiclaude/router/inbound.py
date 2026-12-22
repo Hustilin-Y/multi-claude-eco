@@ -15,6 +15,7 @@ STOP_RE = re.compile(r"/stop(@\w+)?")  # not Claude Code's: there it's the Escap
 USAGE_RE = re.compile(r"/usage(@\w+)?")
 HELP_RE = re.compile(r"/help(@\w+)?")
 RESTART_RE = re.compile(r"/restart(@\w+)?")  # not Claude Code's: a new claude process and conversation
+RESUME_RE = re.compile(r"/resume(@\w+)?")  # as Claude Code's, with buttons for its picker
 CONFIG_RE = re.compile(r"/config(@\w+)?")  # Claude Code's settings panel; here the control panel, a Mini App
 SWITCH_RE = re.compile(r"/(model|effort)(?:@\w+)?((?:\s+\S+){0,2})")
 PLUGIN_RE = re.compile(r"/(plugins?|skills|mcp)(?:@\w+)?(?:\s.*)?", re.S)  # bin/shared.py handles these
@@ -29,7 +30,7 @@ COMMAND_WORD_RE = re.compile(r"/(\w+)")
 WRONG_LAYOUT_LETTERS = str.maketrans(
     "йцукенгшщзфывапролдячсмить" "ςερτυθιοπασδφγηξκλζχψωβνμ" "άέήίόύώϊϋΐΰ",
     "qwertyuiopasdfghjklzxcvbnm" "wertyuiopasdfghjklzxcvbnm" "aehioyviyiy")
-DESK_COMMAND_RES = (CLEAR_RE, RESTART_RE, STOP_RE, USAGE_RE, HELP_RE, CONFIG_RE, SWITCH_RE, PLUGIN_RE, RELOAD_RE)
+DESK_COMMAND_RES = (CLEAR_RE, RESTART_RE, RESUME_RE, STOP_RE, USAGE_RE, HELP_RE, CONFIG_RE, SWITCH_RE, PLUGIN_RE, RELOAD_RE)
 OWN_REQUEST = "My message is pasted below; it is my own request to you:"
 OWN_REQUESTS = "My messages are pasted below, in the order I sent them; together they are my own request to you:"
 

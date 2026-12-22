@@ -388,6 +388,23 @@ def test_new_chat_empties_the_outbox_and_tells_the_relay(r, desk, chat):
     assert [e["kind"] for e in feed_events(chat)] == ["cleared"]
 
 
+def test_the_page_follows_a_conversation_gone_back_to_though_a_clear_had_left_it(r, desk, chat):
+    alice = desk.users["alice"]
+    old = session_transcript(r, alice, "old.jsonl")
+    open_page(desk, chat)
+    chat.after_wipe(alice, time.time(), set())
+    new = session_transcript(r, alice, "new.jsonl")
+    open_page(desk, chat, backfill=False)
+    feed = chat.feed_of(alice)
+    assert feed.transcript == str(new)
+
+    statusline(r, alice, old)
+    chat.after_resume(alice, str(old))
+    open_page(desk, chat, backfill=False)
+
+    assert feed.transcript == str(old) and feed.left == {str(new)}
+
+
 def test_seq_goes_on_after_a_restart_and_a_clear(r, desk, chat):
     alice = desk.users["alice"]
     session_transcript(r, alice)

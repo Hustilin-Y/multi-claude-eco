@@ -22,6 +22,9 @@ DELETE_BATCH = 100     # deleteMessages takes up to 100 ids
 CLEAR_WAITS = ("🧹 I'll clear once I finish what I'm doing. Tap **Cancel** to keep everything, "
                "or send /stop to stop me and clear now.")
 CANCEL = "Cancel"
+RESUME_WAITS = ("⏳ I'll go back to that conversation once I finish what I'm doing. Tap **Cancel** to stay in this one, "
+                "or send /stop to stop me and go back now.")
+RESUME_STARTS = "▶️ Going back to that conversation now."
 CLEARED = "🧹 Context cleared. Starting fresh."
 RESTARTED = "🔄 Restarted with a new conversation. Starting fresh."
 FORCE_RELOAD = "/reload-plugins --force"  # what Claude Code asks for when a reload changes MCP tools
@@ -89,14 +92,15 @@ class Deliver(Work):
 
 
 @dataclass
-class Clear(Work):
-    """/clear. While the assistant works it waits, and the person can cancel it meanwhile."""
+class Cancellable(Work):
+    """Leaves the conversation: while the assistant works it waits, and the person can cancel it meanwhile."""
     notice: object = None  # the id of the message offering to cancel it, once sent
+    asked_in: object = None  # and the chat it was sent in
     offered: bool = field(default=False, init=False)
     started: bool = field(default=False, init=False)
     cancelled: bool = field(default=False, init=False)
     decided: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
-    needs_assistant = False
+    waits, cancel_kind = "", ""  # what the person hears while it waits, and the kind of question that is
 
     @property
     def waits_for_idle(self):
@@ -106,7 +110,8 @@ class Clear(Work):
         """Say once that it waits, with a Cancel button."""
         if not self.offered and user.reply_to:
             self.offered = True
-            self.notice = user.reply_to.ask(CLEAR_WAITS, [CANCEL], questions.CANCEL_CLEAR)
+            self.asked_in = user.reply_to
+            self.notice = self.asked_in.ask(self.waits, [CANCEL], self.cancel_kind)
 
     def cancel(self):
         """Drop it unless it has started. Whether that was in time."""
@@ -121,10 +126,25 @@ class Clear(Work):
             return self.started
 
     def run(self, user, now):
-        if not self.start():
+        if self.start():
+            self.leave(user)
+        else:
             user.queue.pop(0)
-            log(f"{user.name}: dropped the cancelled /clear")
-            return True
+            log(f"{user.name}: dropped the cancelled {type(self).__name__}")
+        return True
+
+    def leave(self, user):
+        """Do it, and leave the queue."""
+        raise NotImplementedError
+
+
+@dataclass
+class Clear(Cancellable):
+    """/clear."""
+    needs_assistant = False
+    waits, cancel_kind = CLEAR_WAITS, questions.CANCEL_CLEAR
+
+    def leave(self, user):
         if user.ready():
             # Plugins updated since the session started load first; forced, as /clear drops the prompt cache anyway.
             run_in_session(user, FORCE_RELOAD)
@@ -134,12 +154,51 @@ class Clear(Work):
             wipe_chats(user, CLEARED)
         else:
             user.say("⚠️ I sent /clear but couldn't confirm it worked. Run `assistant status` on the VM to check.")
-        return True
 
 
-def cancel_clear(user, notice):
-    """A tap on the Cancel under the waiting /clear whose notice is that message. Whether it was in time."""
-    waiting = next((w for w in list(user.queue) if isinstance(w, Clear) and str(w.notice) == str(notice)), None)
+@dataclass
+class Resume(Cancellable):
+    """Going back to a past conversation, picked from the /resume list (router/conversations.py)."""
+    conversation: str = ""  # its id
+    when: str = ""          # when it was last active, and how it began, as the list said
+    title: str = ""
+    woken_fresh: bool = field(default=False, init=False)  # woke the assistant with a new conversation
+    left: str | None = field(default=None, init=False)  # the id of the one left, when the list has it then
+    waits, cancel_kind = RESUME_WAITS, questions.CANCEL_RESUME
+
+    def note_left(self, user):
+        """Note the conversation being left, while it's still the one open."""
+        from multiclaude.router import conversations  # which imports this module
+        self.left = conversations.left_behind(user)
+
+    def leave(self, user):
+        if self.notice:
+            self.asked_in.close(self.notice, RESUME_STARTS)  # its Cancel would come too late
+        if not self.woken_fresh:
+            self.note_left(user)
+        problem = user.resume(self.conversation)
+        user.queue.pop(0)
+        if not problem:
+            # A request the conversation left behind dropped isn't this one's. Nor when it isn't known
+            # which one is open: it may still open late.
+            user.pickups.cancel()
+        if problem is None:
+            addons.call("after_resume", user, user.transcript_of(self.conversation))
+            user.say(f"🗂️ We're back in the conversation from {self.when}: “{self.title}”. I remember it, but messages "
+                     "deleted from this chat don't come back."
+                     + (" `/resume` has the one we just left." if self.left not in (None, self.conversation) else ""))
+            return
+        reason = f": {problem.rstrip('.')}." if problem else (
+            f", or couldn't confirm it: {bot.name()} didn't show that it opened. Run `assistant status` on the VM to check.")
+        stay = ("I had been asleep, so we're in a new conversation now"
+                + ("; `/resume` has the last one." if self.left else ".") if self.woken_fresh
+                else "We're still in the one we were in." if problem else "")
+        user.say(f"⚠️ I couldn't go back to the conversation from {self.when}{reason} {stay}".rstrip())
+
+
+def cancel_waiting(user, notice):
+    """A tap on the Cancel under the waiting /clear or /resume whose notice is that message. Whether it was in time."""
+    waiting = next((w for w in list(user.queue) if isinstance(w, Cancellable) and str(w.notice) == str(notice)), None)
     if not (waiting and waiting.cancel()):
         return False
     user.wake.set()  # its worker drops it from the queue, letting through what waited behind it
@@ -249,9 +308,21 @@ class Hibernate(Work):
 def wake(session):
     """Start a sleeping assistant for the work that came for it, and put its session-only
     switches back before any of that is typed in, so its first reply is on the model its person
-    chose. One that doesn't come up is dealt with as any assistant that isn't running (serve)."""
+    chose. One that doesn't come up is dealt with as any assistant that isn't running (serve).
+    To go back to a past conversation it wakes with a new one, rather than loading the last one,
+    which may be large, only to leave it."""
+    first = session.queue[0]
+    fresh = isinstance(first, Resume) and session.transcript_of(first.conversation) is not None
     log(f"{session.name}: asleep; waking it up")
-    if not session.wake_up():
+    if fresh:
+        first.note_left(session)
+        first.woken_fresh = True
+    up = session.wake_up(fresh=fresh)
+    if fresh:
+        # Nothing works in a new conversation, though something else writing in the folder may have made it
+        # look so; held for that, the way back would offer a Cancel that can't undo the waking.
+        session.turn.reset()
+    if not up:
         return
     for setting, target in dict(session.session_switches).items():
         switching.switch(session, setting, target, keep=False, quiet=True, came_back="woke up")
@@ -338,9 +409,9 @@ def stop(session):
 
 def restart_fresh(session, now):
     """/restart: start the session over with a new conversation, put its session-only switches
-    back and empty the chats, as after /clear. A waiting /clear or update restart goes: the new
-    conversation and the newest Claude Code make them pointless."""
-    for superseded in [w for w in session.queue if isinstance(w, (Clear, Restart))]:
+    back and empty the chats, as after /clear. A waiting /clear, /resume or update restart goes:
+    the new conversation the person asked for since and the newest Claude Code make them pointless."""
+    for superseded in [w for w in session.queue if isinstance(w, (Cancellable, Restart))]:
         session.queue.remove(superseded)
     if not session.restart_fresh():
         session.say(f"⚠️ I ended {bot.name()}'s session, but it hasn't come back yet. "

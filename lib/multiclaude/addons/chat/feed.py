@@ -253,6 +253,15 @@ class Feed:
         if relay_holds:
             self.flush(now, later)
 
+    def resumed(self, transcript):
+        """/resume: follow that transcript, even one a /clear had left, and leave the one followed so
+        far. The page's next read builds the feed afresh from it."""
+        with self.lock:
+            if self.transcript and self.transcript != transcript:
+                self.left.add(self.transcript)
+            self.left.discard(transcript)
+            self.transcript, self.ready = None, False
+
     # --- the relay ---
 
     def flush(self, now, later):

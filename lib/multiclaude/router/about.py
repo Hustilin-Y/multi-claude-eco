@@ -11,6 +11,7 @@ from multiclaude.channels import TelegramChat
 COMMANDS = [
     {"command": "clear", "description": "Clear my conversation context and our chat history"},
     {"command": "restart", "description": "Restart my session with a new conversation, a harder /clear"},
+    {"command": "resume", "description": "Go back to a past conversation, from a list"},
     {"command": "stop", "description": "Stop what I'm doing, like Esc in the terminal"},
     {"command": "usage", "description": "Show context, session cost and plan limits"},
     {"command": "model", "description": "Show or switch model: /model opus [default]"},

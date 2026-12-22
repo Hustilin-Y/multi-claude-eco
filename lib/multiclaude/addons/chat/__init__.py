@@ -166,6 +166,11 @@ def after_wipe(user, before, keep):
     feed_of(user).cleared(time.time(), later)
 
 
+def after_resume(user, transcript):
+    """/resume: the feed goes on with the conversation the person went back to."""
+    feed_of(user).resumed(transcript)
+
+
 def before_telegram_send(chat_id, method, params):
     """A notice of the router's (plain text, as telegram.send posts it) to someone whose page is
     open also shows there, as a line of its own. Only in the router: elsewhere no feed is open."""

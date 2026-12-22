@@ -28,6 +28,12 @@
         "url": "https://RELAY_HOST/slack"
       },
       {
+        "command": "/resume",
+        "description": "Go back to a past conversation with BOT_NAME",
+        "should_escape": false,
+        "url": "https://RELAY_HOST/slack"
+      },
+      {
         "command": "/stop",
         "description": "Stop what BOT_NAME is doing, like Esc",
         "should_escape": false,
