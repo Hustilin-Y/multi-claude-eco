@@ -1,12 +1,14 @@
 """Moving the bot onto the files a system update replaced, once that cuts nobody short. After
 unattended-upgrades, needrestart restarts every service still running a replaced library, and so it
 restarted the bot in the middle of people's work. system/needrestart.conf has it leave the bot's
-services alone, and the router restarts them here instead, once every session is idle."""
+services alone, and the router restarts them here instead, once every session is idle. It needs no root
+to tell: the bot's processes are its own user's, so it sees for itself which run a file since replaced.
+Where sudo lets it run needrestart, what that finds counts too (another Linux user's processes, say)."""
 import os
 import subprocess
 import threading
 
-from multiclaude import telegram
+from multiclaude import paths, telegram
 from multiclaude.log import log
 from multiclaude.router.usage import fmt_duration
 
@@ -14,6 +16,8 @@ CHECK_EVERY = 60
 PACKAGES = "/var/lib/dpkg/status"  # rewritten whenever a package is installed or upgraded
 SERVICES = {"assistant.service", "assistant-watcher.service"}
 LISTED = "NEEDRESTART-SVC:"
+REPLACED = " (deleted)"  # after the path in /proc/<pid>/maps, once a package upgrade put a new file in its place
+SYSTEM_FILES = ("/usr/", "/lib")  # a package's; Claude Code replaces its own program, which upgrade.py is about
 NEEDRESTART_TIMEOUT = 300
 RESTART_TIMEOUT = 30
 REPORT_AFTER = 24 * 3600  # tell the owner once when the bot has waited this long for everyone to be idle
@@ -27,8 +31,34 @@ def packages_changed_at():
 
 
 def stale_services():
+    """The bot's services that run files a system update replaced."""
+    return running_replaced_files() | needrestart_finds()
+
+
+def running_replaced_files():
+    """The bot's services with a process that runs a program or library since replaced, as far as the
+    router's user may read their processes."""
+    found = set()
+    for folder in paths.PROC.glob("[0-9]*"):
+        try:
+            services = SERVICES & set((folder / "cgroup").read_text().strip().split("/"))
+            if services - found and any(replaced(line) for line in (folder / "maps").read_text().splitlines()):
+                found |= services
+        except OSError:
+            continue  # it ended, or is another user's
+    return found
+
+
+def replaced(mapping):
+    """Whether a line of /proc/<pid>/maps ("7f00-7f10 r-xp 00000000 08:02 1234   /usr/lib/libc.so.6") is code
+    from a system file that isn't there any more."""
+    fields = mapping.split(None, 5)
+    return len(fields) == 6 and "x" in fields[1] and fields[5].startswith(SYSTEM_FILES) and fields[5].endswith(REPLACED)
+
+
+def needrestart_finds():
     """The bot's services that needrestart finds running replaced files. Its batch mode lists them
-    whatever its config lets it restart. Empty when it can't say, or isn't installed."""
+    whatever its config lets it restart. Empty when it can't say, isn't installed or sudo refuses it."""
     try:
         out = subprocess.run(["sudo", "-n", "needrestart", "-b", "-r", "l"], capture_output=True, text=True,
                              timeout=NEEDRESTART_TIMEOUT)
@@ -43,9 +73,12 @@ def listed_services(batch_output):
 
 
 def restart_services(services):
-    """--no-block, as the router may be among what it stops."""
+    """Restart assistant.service, which takes the router with it (PartOf), or the router alone. Written as
+    `assistant` runs it, so a sudo rule for just that command covers this. The router may stop before
+    systemctl says how it went: systemd carries on by itself."""
+    unit = "assistant" if "assistant.service" in services else "assistant-watcher"
     try:
-        out = subprocess.run(["sudo", "-n", "systemctl", "restart", "--no-block", *sorted(services)],
+        out = subprocess.run(["sudo", "-n", "systemctl", "restart", unit],
                              capture_output=True, text=True, timeout=RESTART_TIMEOUT)
     except (subprocess.SubprocessError, OSError) as e:
         log(f"restarting failed: {e!r}")
