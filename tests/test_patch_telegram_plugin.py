@@ -83,11 +83,28 @@ def test_replies_carry_what_they_reply_to(tmp_path):
 
     assert patch(tmp_path)[0] == 0
     patched = server.read_text()
-    assert patched.count("multiclaude: replies") == 2  # the helper and the meta
+    assert patched.count("multiclaude: replies") == 3  # the helpers and the meta
     assert patched.index("function multiclaudePlainText") < patched.index("async function handleInbound(")
     meta = patched[patched.index("ts: new Date((ctx.message"):]
     assert "reply_to_message_id: String(ctx.message.reply_to_message.message_id)" in meta
     assert "reply_quote: ctx.message.quote.text" in meta
+
+
+@pytest.mark.parametrize("origin, name", [
+    ({"type": "user", "sender_user": {"id": 7, "first_name": "Bob", "last_name": "Stone"}}, "Bob Stone"),
+    ({"type": "hidden_user", "sender_user_name": "Carol"}, "Carol"),
+    ({"type": "channel", "chat": {"title": "News"}}, "News"),
+    ({"type": "new"}, "someone else"),
+    ({"type": "user", "sender_user": {"id": 1, "first_name": "Me"}}, "none"),
+    (None, "none"),
+])
+def test_forwards_carry_who_they_are_from(tmp_path, origin, name):
+    server = plugin_version(tmp_path, "0.0.7")
+    assert patch(tmp_path)[0] == 0
+    assert "forwarded_from: multiclaudeForwardedFrom(" in server.read_text()
+
+    code = patcher().FORWARDED_FROM + "process.stdout.write(multiclaudeForwardedFrom(JSON.parse(process.argv[2]), 1) ?? 'none')\n"
+    assert run_ts(tmp_path, code, json.dumps(origin)) == name
 
 
 def test_one_patch_that_no_longer_fits_leaves_the_others_in(tmp_path):

@@ -62,6 +62,8 @@ FRONT_DESK_POLLS = ("📡 {bot} can't hear Telegram reliably: the front desk's T
                     "does with `\"frontdesk\": \"router\"` in `config.json`, and each message reaches only one of them. "
                     "Restarting the router alone doesn't stop the front desk: run `assistant install` and then "
                     "`assistant restart` to finish the switch.")
+UNREADABLE = ("📡 {bot} isn't taking any messages: {error}. They wait at Telegram and come in once the file can be read "
+              "again, so check its permissions and the machine.")
 DYING = ("📡 The router's polling of Telegram keeps stopping: it started it again {times} times in the last hour, so "
          "messages may come late. See why with `journalctl -u assistant-watcher -n 100`.")
 
@@ -97,6 +99,7 @@ class TelegramEntrance:
         self.heard = heard or 0.0   # when Telegram last answered a getUpdates
         self.saved = (self.offset, 0.0)  # what was last written to STATE, and when
         self.conflict_told = False
+        self.unreadable_told = False
         self.next_approvals = 0.0
         self.next_front_desk = time.time() + FRONT_DESK_EVERY  # a front desk stopped by `assistant restart` may take a moment
         self.lock = None
@@ -128,6 +131,8 @@ class TelegramEntrance:
                 continue
             except telegram.TelegramError as e:
                 self.failed(e, wait)
+            except access.Unreadable as e:
+                self.cant_tell_who(e, wait)
             except Exception:
                 log(f"polling Telegram failed:\n{traceback.format_exc().rstrip()}")
             time.sleep(wait)
@@ -157,8 +162,16 @@ class TelegramEntrance:
         elif not isinstance(error, telegram.Unreachable) or wait == RETRY_FIRST:
             log(f"{error}; trying again in {wait}s")  # an outage is said once: the network check reports it
 
+    def cant_tell_who(self, error, wait):
+        """The access file can't be read: nothing is taken until it can, and the owner hears once if that lasts."""
+        log(f"{error}; trying again in {wait}s")
+        if wait == RETRY_MAX and not self.unreadable_told:
+            self.unreadable_told = True
+            self.tell_owner(UNREADABLE.format(bot=bot.name(), error=error))
+
     def poll(self):
-        """One getUpdates: queue what came for the loop, then how far that was."""
+        """One getUpdates: queue what came for the loop, then how far that was. An update that comes while the
+        access file can't be read (access.Unreadable) is left at Telegram, with those after it."""
         if self.username is None:
             self.introduce()
         if self.skip_kept:
@@ -168,6 +181,10 @@ class TelegramEntrance:
         for update in found or []:
             try:
                 self.take(update)
+            except access.Unreadable:
+                if self.offset is not None:
+                    self.inbox.put(self.offset)  # as far as the ones before it
+                raise
             except Exception:
                 log(f"taking update {update.get('update_id')} failed:\n{traceback.format_exc().rstrip()}")
             self.offset = update["update_id"] + 1

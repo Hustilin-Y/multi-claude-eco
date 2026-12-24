@@ -55,6 +55,17 @@ def test_a_voice_note_is_typed_as_its_transcript_and_shown_in_the_chat(r, desk, 
     assert alice.queue == []
 
 
+def test_a_forwarded_voice_note_is_not_the_persons_own_request(r, desk, notes, monkeypatch):
+    alice = desk.users["alice"]
+    hears(notes, monkeypatch)
+    typed = typed_into(alice, monkeypatch)
+    desk.inbound(channel("(voice message)", **VOICE_NOTE, forwarded_from="Bob"))
+
+    assert alice.queue[0].run(alice, time.time())
+
+    assert "own request" not in typed[0][0] and "“Bob”" in typed[0][0]
+
+
 def test_a_voice_note_answering_another_persons_assistant_goes_to_it_and_so_does_what_follows(r, desk, notes,
                                                                                                monkeypatch):
     alice, bob = desk.users["alice"], desk.users["bob"]
