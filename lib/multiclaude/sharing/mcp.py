@@ -109,7 +109,10 @@ class Server(NamedTuple):
 
 def servers(p):
     """The person's servers with their health from `claude mcp list`: their own first, by name,
-    then those loaded from elsewhere."""
+    then those loaded from elsewhere. None for an isolated person: `claude mcp list` in their folder
+    would run as the router's user, with the environment their own settings name."""
+    if p.isolated:
+        return []
     local, off = local_servers(p), turned_off(p)
     result = claude_cli.run(["mcp", "list"], p.ws, timeout=LIST_TIMEOUT)
     health = {m["name"]: m["status"] for m in map(STATUS_RE.match, result.output.splitlines()) if m}

@@ -14,6 +14,7 @@ also starts the thread again should it stop. Only one program may poll a bot: th
 repo's folder, and when the plugin's poller runs anyway or Telegram says another poller has the token
 (409), the owner is told."""
 import fcntl
+import os
 import queue
 import re
 import threading
@@ -27,6 +28,9 @@ from multiclaude.router import poller, updates
 STATE = paths.STATE / "telegram-updates.json"
 LOCK = paths.STATE / "telegram-updates.lock"
 INBOX = paths.TELEGRAM_DIR / "inbox"  # where photos are kept for the assistants, as the plugin keeps them
+INBOX_KEPT = 90 * 86400   # a photo older than this goes, looked for once every INBOX_EVERY
+INBOX_EVERY = 86400
+INBOX_PHOTO_RE = re.compile(r"\d{13}-\S+")  # "<ms>-<Telegram's id>.jpg", as the plugin names them too
 LONG_POLL = 25            # seconds Telegram holds a getUpdates with nothing to give
 HEARTBEAT = 60            # the state is saved at least this often
 RESUME_WITHIN = 60 * 60   # after the router was down longer, what was sent meanwhile is skipped rather than delivered late
@@ -86,6 +90,22 @@ def plugin_polling():
         return False
 
 
+def forget_old_photos(now):
+    """Delete the photos kept in INBOX for over INBOX_KEPT."""
+    try:
+        photos = [entry for entry in os.scandir(INBOX) if INBOX_PHOTO_RE.fullmatch(entry.name) and entry.is_file()]
+    except OSError:
+        return  # none kept yet
+    old = [entry.path for entry in photos if now - entry.stat().st_mtime > INBOX_KEPT]
+    for path in old:
+        try:
+            os.remove(path)
+        except OSError as e:
+            log(f"can't delete the old photo {path}: {e}")
+    if old:
+        log(f"deleted {len(old)} photo(s) kept for over {INBOX_KEPT // 86400} days")
+
+
 class TelegramEntrance:
     def __init__(self, tell_owner=lambda text: None):
         self.inbox = queue.Queue()  # router.inbound.Inbound for the loop to route, and after each batch the offset it reached
@@ -101,6 +121,7 @@ class TelegramEntrance:
         self.conflict_told = False
         self.unreadable_told = False
         self.next_approvals = 0.0
+        self.next_inbox = 0.0
         self.next_front_desk = time.time() + FRONT_DESK_EVERY  # a front desk stopped by `assistant restart` may take a moment
         self.lock = None
         self.thread = None
@@ -249,8 +270,9 @@ class TelegramEntrance:
         if verdict.action != "deliver":
             return
         text, attrs, photo = found
-        if photo and (path := self.fetch(photo)):
-            attrs = {**attrs, "image_path": path}
+        if photo:
+            path = self.fetch(photo)
+            attrs = {**attrs, **({"image_path": path} if path else updates.attachment("photo", photo))}
         self.acknowledge(message, verdict.access)
         self.inbox.put(updates.inbound(message, text, attrs))
 
@@ -296,7 +318,8 @@ class TelegramEntrance:
                            message_id=message["message_id"], reaction=[{"type": "emoji", "emoji": emoji}])
 
     def fetch(self, photo):
-        """Save a photo for the assistant to look at; its path, or None if it couldn't be fetched."""
+        """Save a photo for the assistant to look at; its path, or None if it couldn't be fetched (the
+        message then names the photo's file_id, for `tg download`)."""
         try:
             file_path = (self.api.call("getFile", file_id=photo["file_id"]) or {}).get("file_path")
             if not file_path:
@@ -359,6 +382,9 @@ class TelegramEntrance:
         self.keep_polling(now)
         self.save(now)
         self.watch_front_desk(now)
+        if now >= self.next_inbox:
+            self.next_inbox = now + INBOX_EVERY
+            telegram.later(forget_old_photos, now)
         if now < self.next_approvals:
             return
         self.next_approvals = now + APPROVALS_EVERY

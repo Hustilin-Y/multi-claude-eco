@@ -12,6 +12,17 @@ Three fixes from the review of 24 Dec 2026 (`fix/forwards-dialogs-access`):
 
 Router restart, and `assistant install` for the assistants' rules (each reads them from its next `/clear`).
 
+Smaller fixes from the same review (`fix/review-small-router`):
+
+- A photo that can't be fetched reaches the assistant with its `file_id`, so `tg download` can still get it.
+- Photos kept for the assistants (`~/.claude/channels/telegram/inbox`) are deleted after 90 days.
+- The control panel no longer runs `claude mcp list` in an isolated person's folder.
+- Two of the router's threads writing the same state file no longer lose a write, and a private file is never readable by others while it is written.
+- When answering Stay to the safeguards question fails, the worker still looks for an approval dialog (the rest of Hustilin-Y/multi-claude-eco#6).
+- Docs: the worktree folder in `docs/development.md`, and what a restore from the backup add-in leaves to set up again.
+
+Router restart.
+
 ## 2026-12-22
 
 - **The assistants' rules no longer promise full sudo** (`own/rules-sudo-rights`). They said "passwordless sudo" on every machine, also on one where the bot's user may run only a few commands. Now they point to `sudo -n -l` and say not to work around what it leaves out. `assistant install` for the assistants' rules, no restart; each assistant reads them from its next `/clear`.

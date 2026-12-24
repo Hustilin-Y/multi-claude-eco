@@ -337,6 +337,16 @@ def test_an_isolated_person_workspace_is_never_read(shared, tmp_path):
     assert inventory.plugins(p) == [] and inventory.skills(p) == []
 
 
+def test_no_claude_runs_in_an_isolated_persons_folder_to_list_their_servers(shared, tmp_path, monkeypatch):
+    # `claude mcp list` there would run as the router's user, with the env their settings name.
+    from multiclaude import claude_cli
+    from multiclaude.sharing import mcp
+    from multiclaude.sharing.people import Person
+    monkeypatch.setattr(claude_cli, "run", lambda *args, **kwargs: pytest.fail("claude ran in their folder"))
+
+    assert mcp.servers(Person("work", "Work", tmp_path, isolated=True)) == []
+
+
 def test_sync_skips_isolated_person(box):
     box.users("alice", "bob")
     for name in ("alice", "bob"):

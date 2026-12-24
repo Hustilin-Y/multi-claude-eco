@@ -71,6 +71,8 @@ The backups hold full paths, so restore as the same user with the same home fold
    assistant start
    ```
 
+5. Put back what the backup leaves out because it can be made again: `assistant addon enable <name>` for `voice-notes`, `stickers` and `slack`, whichever were on, runs their setup again (Whisper and its models, for one), and add-ins installed beside the repo's own come back with their own installers. The relay in Cloudflare is still there and needs nothing.
+
 Everyone's assistant resumes its conversation. Logins with a limited life may need renewing, such as an iCloud Drive sign-in that Apple trusts for 30 days.
 
 ## Files

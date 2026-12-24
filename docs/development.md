@@ -38,7 +38,7 @@ Small changes may go to the owner in one batch for one "yes" (the lead's default
 The owner's other repos share one "Working with several sessions" section (canonical copy: workshop-backup `shared/multi-session-section.md`). This fork has no `dev` branch, so it follows the same rules with its own branch model:
 
 - One session = one git worktree = one branch (`up/*` or `own/*`) = one PR: into upstream `main` for `up/*`, into the fork for `own/*`. Never two writing sessions in one checkout.
-- Worktrees made by hand live in `E:\Projects\_wt\multiclaude-<topic>`. Worktrees the desktop app makes stay in its `.claude\worktrees\`.
+- Worktrees made by hand live in `D:\Projects\_wt\multiclaude-<topic>`. Worktrees the desktop app makes stay in its `.claude\worktrees\`.
 - The lead session splits the work, writes the briefs, reviews, and merges into `live` one branch at a time, after the owner's OK. A worker session brings its branch to green tests and stops: it never merges and never touches `live`.
 - Before starting, check the open PRs and `git worktree list` for work on the same files. A draft PR as a claim only for a task expected to take longer than a day.
 - Contract first: when parallel tasks share an interface, land a small contract branch before starting them.
