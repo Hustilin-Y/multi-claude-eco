@@ -4,6 +4,16 @@ What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main`
 
 ## 2026-12-24
 
+**Upstream `main` up to `0c7d2ad` merged** (`merge/upstream-2026-12`), its take of the fork's own pull requests (korsicheg/multiclaude#7 to #12) in place of the branches `live` had. New from upstream:
+
+- `tg`, `slack` and `assistant` print their usage for `--help` instead of sending it to the person, and a job's answer ending on a NOTHING line sends nothing.
+- Scheduled jobs' messages wait for a pause in the talk (`--now` for what can't), and restarts onto system updates wait until everyone is idle.
+- `/clear` says which messages Telegram no longer lets a bot delete. The new `chat-tidy` add-in (off) deletes a person's messages just before they turn 48 hours old.
+- `assistant tell`: a program hands a person's assistant a message. `takeover --watch`: the browser's live page, view only, and a Paste box for phones.
+- The control panel is the Settings tab, and a person's users.json entry can add web pages as tabs (`panel_tabs`). Plan limits say how old they are, and a plan with no 5-hour limit is read right.
+
+`assistant install`, then `assistant relay deploy`, which restarts the router.
+
 Three fixes from the review of 24 Dec 2026 (`fix/forwards-dialogs-access`):
 
 - **A forwarded message is no longer called the person's own request.** The header names who it is from and says these are not the person's words; sent together with a comment, its text is quoted. A forwarded `/plugin install …`, `/mcp add …` or `/clear` is passed on as text, never carried out. Works with either front desk.

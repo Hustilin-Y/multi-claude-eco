@@ -308,6 +308,21 @@ def test_usage(tg):
     assert r.returncode == 2 and "tg send" in r.stdout
 
 
+@pytest.mark.parametrize("args", [("send", "--help"), ("send", "--sound", "-h"), ("edit", "501", "--help"),
+                                  ("ask", "--help", "Yes", "No"), ("react", "501", "-h")])
+def test_a_command_asked_for_help_prints_the_usage_and_sends_nothing(tg, args):
+    r = tg(*args)
+
+    assert "tg send" in r.stdout and tg.api.calls == []
+
+
+def test_text_that_mentions_help_or_follows_a_double_dash_is_sent(tg):
+    tg("send", "Try tg --help")
+    tg("send", "--", "--help")
+
+    assert [rich(call)["markdown"] for call in tg.api.calls] == ["Try tg --help", "--help"]
+
+
 def test_a_message_telegram_cant_be_reached_for_is_held_and_goes_out_first_next_time(tg, tmp_path):
     shot = tmp_path / "shot.png"
     shot.write_bytes(b"png")

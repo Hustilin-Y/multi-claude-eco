@@ -856,6 +856,8 @@ cmd_notify() {
 
 cmd_help() {
   cat <<'EOF'
+assistant help                  Show this list, as --help after any command does instead of
+                                running it
 assistant install               Set this machine up for the user running it: commands,
                                 Claude Code settings, the Telegram plugin (unless the router
                                 polls Telegram itself), the services
@@ -923,6 +925,14 @@ EOF
   echo "The add-ins' commands, while the add-in is on:"
   addon_commands_help
 }
+
+# Whether a command is only asked how it's used: --help or -h comes first after it, or after its --user NAME.
+asks_for_help() {
+  if [ "${2:-}" = "--user" ] && [ $# -gt 3 ]; then shift 2; fi
+  case "${2:-}" in -h|--help) return 0 ;; *) return 1 ;; esac
+}
+
+if asks_for_help "$@"; then cmd_help; exit 0; fi
 
 case "${1:-help}" in
   install) cmd_install ;;

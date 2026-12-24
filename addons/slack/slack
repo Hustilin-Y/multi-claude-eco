@@ -12,6 +12,8 @@ there, so --copy is accepted and its text shown as code when the message doesn't
   slack edit TS TEXT                     edit a message sent earlier
   slack react TS EMOJI                   a reaction by name, such as eyes or white_check_mark
   slack download FILE_ID [DIR]           save a file the person sent; prints the path
+
+A command given --help or -h prints this and sends nothing; text that is just that goes after a "--".
 """
 import os
 import sys
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 from multiclaude import questions  # noqa: E402
 from multiclaude import users as registry  # noqa: E402
 from multiclaude.addons.slack import api as slack  # noqa: E402
+from multiclaude.arguments import asks_for_help  # noqa: E402
 
 MAX_OPTIONS = 10
 
@@ -108,13 +111,20 @@ def own_channel():
 COMMANDS = {"send": Slack.send, "ask": Slack.ask, "edit": Slack.edit, "react": Slack.react, "download": Slack.download}
 
 
+def usage():
+    return __doc__.split("\n\n", 1)[1].rstrip()
+
+
 def main(args):
     channel = None
     if args[:1] == ["--chat"] and len(args) > 1:
         channel, args = args[1], args[2:]
     if not args or args[0] not in COMMANDS:
-        print(__doc__.split("\n\n", 1)[1].rstrip())
+        print(usage())
         return 2
+    if asks_for_help(args[1:]):
+        print(usage())
+        return 0
     try:
         COMMANDS[args[0]](Slack(channel or own_channel()), args[1:])
     except Usage as e:

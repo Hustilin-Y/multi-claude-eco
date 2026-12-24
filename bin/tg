@@ -28,6 +28,8 @@ to their own (crosschat.py).
   tg typing                                         show "typing…" for ~5 seconds
   tg download FILE_ID [DIR]                         save an attachment; prints the path
 
+A command given --help or -h prints this and sends nothing; text that is just that goes after a "--".
+
 When Telegram can't be reached (the VM is offline), send (and an add-in's command that sends)
 holds the message instead and exits with 75: it goes out by itself, in order, once Telegram can
 be reached again.
@@ -49,6 +51,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from multiclaude import addons, crosschat, jsonfile, paths, questions, talking, users  # noqa: E402
+from multiclaude.arguments import asks_for_help  # noqa: E402
 from multiclaude.telegram import (COPY_BUTTONS_MAX, COPY_TEXT_MAX, RICH_LIMIT, BotApi, ChatHistory,  # noqa: E402
                                   TelegramError, copy_buttons, send_or_hold, split_text, without_highlights)
 
@@ -360,6 +363,9 @@ def main(args):
     if not args or args[0] not in available:
         print(usage(available))
         return 2
+    if asks_for_help(args[1:]):
+        print(usage(available))
+        return 0
     tg = Tg(chat, crosschat.writer_into(chat, os.environ.get("ASSISTANT_USER")), talking.speaker(os.environ),
              talking.cant_wait(os.environ))
     try:

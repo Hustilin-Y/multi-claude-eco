@@ -181,6 +181,15 @@ def test_notify_sends_to_the_owner_by_default(home):
     assert home.sent() == ["hello"]
 
 
+@pytest.mark.parametrize("args", [("notify", "--help"), ("notify", "--user", "alice", "-h"), ("job", "--help"),
+                                  ("stop", "--help"), ("backup", "--help")])
+def test_a_command_asked_for_help_prints_the_list_and_does_nothing(home, args):
+    r = home.run(*args)
+
+    assert r.returncode == 0 and "assistant notify" in r.stdout
+    assert home.sent() == [] and home.fake.calls == [] and home.system_calls() == []
+
+
 def test_notify_fails_when_telegram_does(home):
     home.api.fail["sendRichMessage"] = "Bad Request: chat not found"
     r = home.run("notify", "hello")
