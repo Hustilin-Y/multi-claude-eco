@@ -11,7 +11,7 @@
  * to be added goes with a later sync.
  */
 import { bearerKey, sha256Hex } from "./secrets.js";
-import { REQUEST_ID_RE, answerFromVm, askVm, fromTheVm, newRequestId } from "./vm.js";
+import { REQUEST_ID_RE, answerFromVm, askVm, byAddress, fromTheVm, newRequestId, slowDown } from "./vm.js";
 
 export const ANSWER_WITHIN = 10 * 1000;  // ms the shortcut's request is held for the VM's answer
 const SENT_MAX = 128 * 1024;             // bytes of the reminders the shortcut posts
@@ -30,7 +30,7 @@ async function fromShortcut(request, env) {
   const sent = await request.text();
   if (!sent.trim()) return Response.json({ error: "no reminders sent" }, { status: 400 });
   if (sent.length > SENT_MAX) return Response.json({ error: "too many reminders" }, { status: 413 });
-  return toShortcut(await askVm(env, await remindersEnvelope(newRequestId(), key, sent), ANSWER_WITHIN));
+  return toShortcut(await askVm(env, await remindersEnvelope(newRequestId(), key, sent), ANSWER_WITHIN, byAddress(request)));
 }
 
 async function answerForShortcut(request, env, [, id]) {
@@ -54,7 +54,8 @@ function envelopeId(requestId) {
 
 /* What the shortcut gets for askVm's outcome: the reminders to add, a key the VM didn't know turned
  * away, or nothing to add when the VM didn't answer in time. */
-export function toShortcut({ answer, late }) {
+export function toShortcut({ answer, late, limited }) {
+  if (limited) return slowDown();
   if (late) return Response.json({ add: [] });
   if (answer.error) return Response.json({ error: answer.error }, { status: 401 });
   return Response.json({ add: Array.isArray(answer.add) ? answer.add : [] });

@@ -9,7 +9,7 @@
  * the words stay queued.
  */
 import { bearerKey, sha256Hex } from "./secrets.js";
-import { REQUEST_ID_RE, answerFromVm, askVm, fromTheVm, newRequestId } from "./vm.js";
+import { REQUEST_ID_RE, answerFromVm, askVm, byAddress, fromTheVm, newRequestId, slowDown } from "./vm.js";
 
 export const ANSWER_WITHIN = 25 * 1000;  // ms Siri's request is held for the VM's answer
 export const LATE_REPLY = "On it. I'll send you the answer on Telegram.";
@@ -27,7 +27,7 @@ async function fromSiri(request, env) {
   if (!key) return Response.json({ error: "no voice key" }, { status: 401 });
   const text = spokenWords(await request.text());
   if (!text) return Response.json({ error: "no words" }, { status: 400 });
-  return toSiri(await askVm(env, await voiceEnvelope(newRequestId(), key, text), ANSWER_WITHIN));
+  return toSiri(await askVm(env, await voiceEnvelope(newRequestId(), key, text), ANSWER_WITHIN, byAddress(request)));
 }
 
 async function answerForSiri(request, env, [, id]) {
@@ -62,7 +62,8 @@ function envelopeId(requestId) {
 
 /* What Siri gets for askVm's outcome: the VM's reply, a key it didn't know turned away, or the
  * promise of an answer on Telegram. */
-export function toSiri({ answer, late }) {
+export function toSiri({ answer, late, limited }) {
+  if (limited) return slowDown();
   if (late) return Response.json({ reply: LATE_REPLY });
   return answer.error ? Response.json({ error: answer.error }, { status: 401 }) : Response.json({ reply: answer.reply });
 }

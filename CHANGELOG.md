@@ -23,6 +23,13 @@ Smaller fixes from the same review (`fix/review-small-router`):
 
 Router restart.
 
+And in the relay (`fix/review-relay`):
+
+- Without `RELAY_TOKEN` set (the seconds before a first deploy sets it), the relay takes nobody for the VM. It used to accept `Bearer undefined`.
+- Limits a minute on what anyone can send, 429 past them: 120 taps of a person on the bot, 5 of anyone else on Telegram, 60 requests from one address for Siri and Reminders, 120 for OwnTracks.
+
+`assistant relay deploy`.
+
 ## 2026-12-22
 
 - **The assistants' rules no longer promise full sudo** (`own/rules-sudo-rights`). They said "passwordless sudo" on every machine, also on one where the bot's user may run only a few commands. Now they point to `sudo -n -l` and say not to work around what it leaves out. `assistant install` for the assistants' rules, no restart; each assistant reads them from its next `/clear`.

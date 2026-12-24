@@ -18,6 +18,24 @@ test("the queue is only for the VM, with its token", async () => {
   assert.equal(reply.status, 401);
 });
 
+test("without its token set, the relay takes nobody for the VM", async () => {
+  for (const authorization of ["Bearer undefined", "Bearer ", ""]) {
+    const reply = await relay.fetch(new Request("https://relay.test/panel/100", { method: "PUT", body: "{}",
+      headers: { authorization } }), { RELAY: queueStub([]) });
+    assert.equal(reply.status, 401);
+  }
+});
+
+test("a sender past their limit a minute is refused, others and the next minute aren't", () => {
+  const vm = fakeSocket();
+  const queue = newRelay([vm]);
+  const statuses = ["T1", "T2", "T3"].map((id) => queue.keep(tap(id), NOW, { who: "ip:1", most: 2 }).status);
+  assert.deepEqual(statuses, [204, 204, 429]);
+  assert.equal(queue.keep(tap("T4"), NOW, { who: "ip:2", most: 2 }).status, 204);
+  assert.equal(queue.keep(tap("T5"), NOW + 60_000, { who: "ip:1", most: 2 }).status, 204);
+  assert.deepEqual(vm.sent.map((envelope) => envelope.envelope_id), ["T1", "T2", "T4", "T5"]);
+});
+
 test("a kept envelope goes to the connected VM once, even if it comes twice", () => {
   const vm = fakeSocket();
   const queue = newRelay([vm]);
