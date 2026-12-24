@@ -1886,6 +1886,64 @@ def test_of_what_needrestart_lists_only_the_bots_own_services_count(r):
     assert r.system_updates.listed_services(batch) & r.system_updates.SERVICES == {"assistant.service"}
 
 
+LIBC = "7f00-7f10 r-xp 00000000 08:02 1234   /usr/lib/x86_64-linux-gnu/libc.so.6"
+
+
+def process(proc, pid, cgroup, *maps):
+    folder = proc / str(pid)
+    folder.mkdir(parents=True)
+    (folder / "cgroup").write_text(f"0::{cgroup}\n")
+    (folder / "maps").write_text("".join(f"{line}\n" for line in maps))
+    return folder
+
+
+@pytest.fixture
+def proc(r, tmp_path, monkeypatch):
+    monkeypatch.setattr(r.paths, "PROC", tmp_path / "proc")
+    (tmp_path / "proc" / "sys").mkdir(parents=True)  # not a process
+    return tmp_path / "proc"
+
+
+def test_the_bots_processes_running_a_replaced_library_are_found_without_root(r, proc):
+    process(proc, 10, "/system.slice/assistant.service", LIBC)
+    process(proc, 11, "/system.slice/assistant.service", f"{LIBC} (deleted)")
+    process(proc, 12, "/system.slice/assistant-watcher.service", LIBC)
+    process(proc, 13, "/system.slice/dbus.service", f"{LIBC} (deleted)")
+    (proc / "14").mkdir()  # gone by the time it's read
+
+    assert r.system_updates.running_replaced_files() == {"assistant.service"}
+
+
+@pytest.mark.parametrize("line", [
+    "7f00-7f10 r-xp 00000000 08:02 9 /home/ada/.local/share/claude/versions/2.1.346 (deleted)",  # Claude Code's own update
+    "7f00-7f10 rw-s 00000000 00:01 9 /dev/shm/x (deleted)", "7f00-7f10 r-xp 00000000 00:01 9 /memfd:jit (deleted)",
+    "7f00-7f10 r--p 00000000 08:02 9 /usr/share/locale/en/LC_MESSAGES/x.mo (deleted)"])  # data, not code
+def test_other_deleted_files_ask_for_no_restart(r, proc, line):
+    process(proc, 10, "/system.slice/assistant.service", line)
+
+    assert r.system_updates.running_replaced_files() == set()
+
+
+def test_a_process_whose_files_cant_be_read_is_passed_over(r, proc, monkeypatch):
+    process(proc, 10, "/system.slice/assistant.service", f"{LIBC} (deleted)")
+    (process(proc, 11, "/system.slice/assistant.service") / "maps").unlink()  # another Linux user's
+
+    assert r.system_updates.running_replaced_files() == {"assistant.service"}
+
+
+@pytest.mark.parametrize("stale, unit", [({"assistant.service", "assistant-watcher.service"}, "assistant"),
+                                         ({"assistant-watcher.service"}, "assistant-watcher")])
+def test_the_restart_is_one_the_bots_user_may_be_allowed_alone(r, monkeypatch, stale, unit):
+    """Sudo rules name whole commands: these are the ones `assistant restart` and an add-in's switch use too."""
+    ran = []
+    monkeypatch.setattr(r.system_updates.subprocess, "run", lambda args, **kwargs: ran.append(args)
+                        or subprocess.CompletedProcess(args, 0, "", ""))
+
+    r.system_updates.restart_services(stale)
+
+    assert ran == [["sudo", "-n", "systemctl", "restart", unit]]
+
+
 def after_an_update(r, desk, monkeypatch, alice_idle):
     """needrestart has found the bot's service running replaced files; Alice's assistant is idle or
     busy, and the other sessions are down. Returns the restarts asked for."""

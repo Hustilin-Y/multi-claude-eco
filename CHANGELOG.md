@@ -4,6 +4,8 @@ What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main`
 
 ## 2026-12-24
 
+**The bot restarts onto system updates without full sudo** (`fix/updates-without-root`). The router asked `sudo needrestart` which services run replaced libraries and restarted them with `systemctl restart --no-block`. On a machine where the bot's user may run only a few commands both were refused, without a word in the log. It now looks at its own processes in `/proc`, and restarts with the plain `systemctl restart assistant` such a user is allowed. Router restart.
+
 **Upstream `main` up to `0c7d2ad` merged** (`merge/upstream-2026-12`), its take of the fork's own pull requests (korsicheg/multiclaude#7 to #12) in place of the branches `live` had. New from upstream:
 
 - `tg`, `slack` and `assistant` print their usage for `--help` instead of sending it to the person, and a job's answer ending on a NOTHING line sends nothing.
