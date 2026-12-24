@@ -7,7 +7,7 @@
  * seconds), and queues each one for the VM in Slack's Socket Mode shape: {envelope_id, type, payload}.
  */
 import { hmacHex, sameSecret } from "./secrets.js";
-import { keepForVm } from "./vm.js";
+import { byAddress, keepForVm } from "./vm.js";
 
 const SIGNATURE_MAX_AGE = 5 * 60;  // seconds; older requests may be replays
 
@@ -33,7 +33,8 @@ async function fromSlack(request, env) {
 async function fromSignIn(request, env) {
   const envelope = signInEnvelope(new URL(request.url).searchParams);
   if (!envelope) return page("Slack didn't sign you in, so nothing changed. Ask me for a new link.");
-  await keepForVm(env, envelope);
+  const kept = await keepForVm(env, envelope, byAddress(request));
+  if (kept.status === 429) return page("Too many tries just now. Open the link again in a minute.");
   return page("✅ Done. I'll confirm in Slack in a moment; you can close this tab.");
 }
 

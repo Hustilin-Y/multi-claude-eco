@@ -10,7 +10,7 @@
  * update is taken after ANSWER_WITHIN, and the update stays queued for the VM.
  */
 import { sha256Hex } from "./secrets.js";
-import { REQUEST_ID_RE, answerFromVm, askVm, fromTheVm, newRequestId } from "./vm.js";
+import { ASKS_PER_MINUTE, REQUEST_ID_RE, answerFromVm, askVm, byAddress, fromTheVm, newRequestId, slowDown } from "./vm.js";
 
 export const ANSWER_WITHIN = 10 * 1000;  // ms the app's request is held for the VM's answer
 const MESSAGE_MAX = 16 * 1024;           // bytes of what the app posts
@@ -30,7 +30,9 @@ async function fromOwnTracks(request, env) {
   if (!body) return taken();  // OwnTracks posts nothing when a friend is deleted in the app
   const message = ownTracksMessage(body);
   if (!message) return Response.json({ error: "not an OwnTracks message" }, { status: 400 });
-  return toOwnTracks(await askVm(env, await ownTracksEnvelope(newRequestId(), key, message), ANSWER_WITHIN));
+  // Twice an app's usual limit: OwnTracks sends what it kept while the phone was offline all at once.
+  const limit = byAddress(request, 2 * ASKS_PER_MINUTE);
+  return toOwnTracks(await askVm(env, await ownTracksEnvelope(newRequestId(), key, message), ANSWER_WITHIN, limit));
 }
 
 async function answerForOwnTracks(request, env, [, id]) {
@@ -76,7 +78,8 @@ function envelopeId(requestId) {
 }
 
 /* What the app gets for askVm's outcome: a key the VM didn't know turned away, else taken. */
-export function toOwnTracks({ answer, late }) {
+export function toOwnTracks({ answer, late, limited }) {
+  if (limited) return slowDown();
   return !late && answer.error ? Response.json({ error: answer.error }, { status: 401 }) : taken();
 }
 

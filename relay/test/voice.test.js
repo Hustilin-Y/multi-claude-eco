@@ -6,6 +6,7 @@ import { test } from "node:test";
 import relay from "../src/index.js";
 import { bearerKey } from "../src/secrets.js";
 import { LATE_REPLY, spokenWords, toSiri, voiceEnvelope } from "../src/voice.js";
+import { ASKS_PER_MINUTE } from "../src/vm.js";
 import { fakeSocket, namespaceOf, newRelay } from "./fakes.js";
 
 const KEY = "alice-voice-key";
@@ -104,4 +105,24 @@ test("while the siri add-in is off, Siri's routes aren't there", async () => {
   assert.equal((await relay.fetch(fromShortcut({ text: "hi" }), env)).status, 404);
   assert.equal((await relay.fetch(answerFromVm("0badcafe", { reply: "x" }), env)).status, 404);
   assert.deepEqual(socket.sent, []);
+});
+
+test("an address asking too often is refused at once, and the VM never hears of it", async () => {
+  const socket = fakeSocket();
+  const env = voiceEnv(newRelay([socket]));
+  const from = (address) => {
+    const request = fromShortcut({ text: "hi" });
+    request.headers.set("cf-connecting-ip", address);
+    return relay.fetch(request, env);
+  };
+  const waiting = Array.from({ length: ASKS_PER_MINUTE }, () => from("192.0.2.1"));
+  await sentToVm(socket);
+
+  const refused = await from("192.0.2.1");
+  assert.equal(refused.status, 429);
+  waiting.push(from("192.0.2.2"));
+  while (socket.sent.length < ASKS_PER_MINUTE + 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(socket.sent.length, ASKS_PER_MINUTE + 1);
+  for (const { payload } of socket.sent) await relay.fetch(answerFromVm(payload.id, { reply: "ok" }), env);
+  assert.ok((await Promise.all(waiting)).every((reply) => reply.status === 200));
 });

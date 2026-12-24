@@ -10,6 +10,8 @@ import { fromHex, hmacHex, sameSecret } from "./secrets.js";
 const SIGNED_FOR = 24 * 60 * 60;         // seconds Telegram's signature is trusted, as on the VM
 export const SNAPSHOT_MAX = 256 * 1024;  // bytes
 const TAP_MAX = 4096;                    // bytes of a tap's JSON
+export const TAPS_PER_MINUTE = 120;      // of a person on the bot
+export const STRANGER_TAPS = 5;          // of someone the VM never put a panel for: any Telegram user may open the page
 const ID_RE = /^[\w-]{1,64}$/;
 
 /* The Telegram user who opened the panel, from its init data, when Telegram signed it less than

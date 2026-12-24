@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { test } from "node:test";
 
 import relay from "../src/index.js";
-import { tapEnvelope, webAppUser } from "../src/panel.js";
+import { STRANGER_TAPS, tapEnvelope, webAppUser } from "../src/panel.js";
 import { fakeSocket, namespaceOf, newRelay } from "./fakes.js";
 
 const BOT_TOKEN = "123:bot-token";
@@ -116,4 +116,23 @@ test("an unsigned page gets nothing and queues nothing", async (t) => {
   assert.equal((await relay.fetch(fromPage("/app/state", forged), env)).status, 401);
   assert.equal((await relay.fetch(fromPage("/app/action", forged, { id: "t1", action: "refresh" }), env)).status, 401);
   assert.deepEqual(vm.sent, []);
+});
+
+test("someone the VM put no panel for may tap a few times a minute, a person on the bot much more", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
+  const vm = fakeSocket();
+  const queue = newRelay([vm]);
+  const env = panelEnv(queue);
+  queue.keepPanel(String(ALICE), "{}", NOW);
+  const taps = async (id, count) => {
+    const statuses = [];
+    for (let n = 0; n < count; n++) {
+      statuses.push((await relay.fetch(fromPage("/app/action", signed({ id }), { id: `t-${id}-${n}`, action: "refresh" }), env)).status);
+    }
+    return statuses;
+  };
+
+  assert.deepEqual(await taps(666, STRANGER_TAPS + 1), [...Array(STRANGER_TAPS).fill(202), 429]);
+  assert.ok((await taps(ALICE, STRANGER_TAPS * 3)).every((status) => status === 202));
+  assert.equal(vm.sent.length, STRANGER_TAPS * 4);
 });

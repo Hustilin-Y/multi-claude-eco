@@ -10,11 +10,11 @@
  * names it.
  */
 import { alarm as chatAlarm, inRelay as chatInRelay, routes as chatRoutes } from "./chat.js";
-import { SNAPSHOT_MAX, initDataOf, tapEnvelope, webAppUser } from "./panel.js";
+import { SNAPSHOT_MAX, STRANGER_TAPS, TAPS_PER_MINUTE, initDataOf, tapEnvelope, webAppUser } from "./panel.js";
 import { routes as ownTracksRoutes } from "./owntracks.js";
 import { routes as remindersRoutes } from "./reminders.js";
 import { routes as slackRoutes } from "./slack.js";
-import { fromTheVm, keepForVm, relayObject } from "./vm.js";
+import { fromTheVm, keepForVm, relayObject, slowDown } from "./vm.js";
 import { routes as siriRoutes } from "./voice.js";
 
 const KEPT_FOR = 24 * 60 * 60 * 1000;      // an envelope the VM hasn't collected in a day is dropped
@@ -71,10 +71,12 @@ async function panelState(request, env) {
 
 async function panelTap(request, env) {
   const initData = initDataOf(request.headers);
-  if (!(await webAppUser(initData, env.TELEGRAM_WEBAPP_KEY))) return new Response("unsigned", { status: 401 });
+  const user = await webAppUser(initData, env.TELEGRAM_WEBAPP_KEY);
+  if (!user) return new Response("unsigned", { status: 401 });
   const envelope = tapEnvelope(initData, await request.text());
   if (!envelope) return new Response("not a tap", { status: 400 });
-  await keepForVm(env, envelope);
+  const kept = await keepForVm(env, envelope, { who: `tap:${user.id}`, most: TAPS_PER_MINUTE, user: user.id });
+  if (kept.status === 429) return slowDown();
   return new Response(null, { status: 202 });
 }
 
@@ -94,14 +96,15 @@ export class Relay {
     this.sql.exec("CREATE TABLE IF NOT EXISTS envelopes (id TEXT PRIMARY KEY, body TEXT NOT NULL, kept INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS panels (user TEXT PRIMARY KEY, body TEXT NOT NULL, kept INTEGER NOT NULL)");
     this.waiting = new Set();  // pages' reads waiting for a newer snapshot: {user, wake}
+    this.counts = { minute: 0, of: new Map() };  // who -> envelopes queued this minute; a relay that slept has none
     this.unanswered = new Map();  // envelope id -> its answer's resolver, while a request waits for it (vm.js, askVm)
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const param = (name) => url.searchParams.get(name);
-    if (url.pathname === "/keep") return this.keep(await request.json());
-    if (url.pathname === "/ask") return this.ask(await request.json(), Number(param("wait")));
+    if (url.pathname === "/keep") return this.keep(await request.json(), Date.now(), this.limitFor(param));
+    if (url.pathname === "/ask") return this.ask(await request.json(), Number(param("wait")), this.limitFor(param));
     if (url.pathname === "/answer") return this.answer(param("id"), await request.text());
     if (url.pathname === "/panel" && request.method === "PUT") return this.keepPanel(param("user"), await request.text());
     if (url.pathname === "/panel") return this.panel(param("user"), Number(param("after")) || 0);
@@ -116,7 +119,8 @@ export class Relay {
 
   /* Queue the envelope for the VM, and answer with {answer} once the VM puts one, or {late: true}
    * after waitFor ms. */
-  async ask(envelope, waitFor) {
+  async ask(envelope, waitFor, limit) {
+    if (this.over(limit)) return Response.json({ limited: true });
     const id = envelope.envelope_id;
     const outcome = new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(id, { late: true }), waitFor);
@@ -181,7 +185,24 @@ export class Relay {
     });
   }
 
-  keep(envelope, now = Date.now()) {
+  /* {who, most} of a request to queue something: for a tap, few from someone the VM put no panel for. */
+  limitFor(param) {
+    const stranger = param("user") && !this.latestPanel(param("user"));
+    return param("who") ? { who: param("who"), most: stranger ? STRANGER_TAPS : Number(param("most")) } : undefined;
+  }
+
+  /* Count one more from who this minute; whether that is past most. */
+  over(limit, now = Date.now()) {
+    if (!limit) return false;
+    const minute = Math.floor(now / 60000);
+    if (this.counts.minute !== minute) this.counts = { minute, of: new Map() };
+    const count = (this.counts.of.get(limit.who) || 0) + 1;
+    this.counts.of.set(limit.who, count);
+    return count > limit.most;
+  }
+
+  keep(envelope, now = Date.now(), limit = undefined) {
+    if (this.over(limit, now)) return new Response("too many", { status: 429 });
     this.sql.exec("DELETE FROM envelopes WHERE kept < ?", now - KEPT_FOR);
     const body = JSON.stringify(envelope);
     const added = this.sql.exec("INSERT OR IGNORE INTO envelopes (id, body, kept) VALUES (?, ?, ?)",
