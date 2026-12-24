@@ -131,6 +131,15 @@ test("the page weighs under 300 KB gzipped, Telegram's script aside", () => {
   assert.ok(weight < 300 * 1024, `${weight} bytes`);
 });
 
+test("opening the panel loads no chat: chat.js comes once the add-in is on, markdown.js once the chat screen or a tab needs it", () => {
+  const panel = readFileSync(join(APP, "app.js"), "utf8");
+  const chat = readFileSync(join(APP, "chat.js"), "utf8");
+  assert.doesNotMatch(panel, /^import [^;]*chat\.js/m);
+  assert.match(panel, /import\("\.\/chat\.js"\)/);
+  assert.doesNotMatch(chat, /^import [^;]*markdown\.js/m);
+  assert.match(chat, /import\("\.\/markdown\.js"\)/);
+});
+
 test("an action's form fills its template, a switch with its words, and nothing else", () => {
   const action = { template: "/go {pipeline} in {repo}: {task}. {private}",
     form: [{ name: "pipeline" }, { name: "repo" }, { name: "task", type: "textarea" },

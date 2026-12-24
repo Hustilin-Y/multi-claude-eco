@@ -25,11 +25,16 @@ HIDDEN = "[hidden: may contain secrets]"
 MASK = "•••"
 
 # Values that look like secrets, in any text: a value after token=, password: …; a bearer token;
-# an Anthropic or OpenAI style key; a JWT; a PEM block (one cut before its END too).
+# an Anthropic or OpenAI style key; GitHub, Slack, AWS and Telegram bot tokens; a JWT; a PEM block
+# (one cut before its END too).
 SECRET_RES = [
     re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key)[\w-]*[\"']?\s*[:=]\s*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)"),
     re.compile(r"(?i)(\bBearer\s+)(\S+)"),
     re.compile(r"()(\bsk-[A-Za-z0-9_-]{20,})"),
+    re.compile(r"()(\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,})"),
+    re.compile(r"()(\bxox[a-z]-[A-Za-z0-9-]{10,})"),
+    re.compile(r"()(\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)"),
+    re.compile(r"()((?<!\d)\d{5,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-]))"),
     re.compile(r"()(\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)"),
     re.compile(r"()(-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z))", re.S),
 ]

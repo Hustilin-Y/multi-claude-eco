@@ -6,6 +6,7 @@ import functools
 import http.client
 import itertools
 import json
+import math
 import os
 import re
 import select
@@ -287,6 +288,13 @@ def split_text(text, limit=RICH_LIMIT):
     return chunks + ([text] if text else [])
 
 
+class Taken(NamedTuple):
+    """Messages taken off a chat's record (ChatHistory.take)."""
+    deletable: list[int]  # their ids, still young enough to delete
+    too_old: list[int]    # when those too old to delete were sent (Unix times)
+    left: int             # how many messages stay recorded
+
+
 class Stamp(NamedTuple):
     by: str               # the person whose assistant sent the message, or got it passed on
     at: float             # when it was stamped
@@ -362,28 +370,36 @@ class ChatHistory:
             return None
         return max((i for i in ids if i is not None and i < int(message_id)), default=None)
 
-    def take_deletable(self, keep=()):
-        """Forget the recorded messages and return the ids still young enough to delete. The ids
-        in keep stay recorded, as they were."""
+    def take(self, keep=(), sent_before=math.inf):
+        """Take the messages sent before sent_before (a Unix time) off the record: what's left
+        to delete of them, and what's too old for that. The ids in keep stay recorded, as they were."""
         try:
             with jsonfile.locked(self.lock):
                 with open(self.path) as f:
                     lines = f.read().splitlines()
-                kept, ids = [], []
-                for line in lines:
-                    try:
-                        message_id, sent = (int(x) for x in line.split())
-                    except ValueError:
-                        continue
-                    if message_id in keep:
+                kept, deletable, too_old = [], {}, {}
+                for line, message_id, sent in records_in(lines):
+                    if message_id in keep or sent >= sent_before:
                         kept.append(f"{line}\n")
-                    elif time.time() - sent < DELETABLE_FOR and message_id not in ids:
-                        ids.append(message_id)
+                    elif time.time() - sent < DELETABLE_FOR:
+                        deletable[message_id] = sent
+                    else:
+                        too_old[message_id] = sent
                 with open(self.path, "w") as f:
                     f.writelines(kept)
         except OSError:
-            return []
-        return ids
+            return Taken([], [], 0)
+        return Taken(list(deletable), list(too_old.values()), len(kept))
+
+
+def records_in(lines):
+    """(line, message id, Unix time) for each line of a chat's record that is one."""
+    for line in lines:
+        try:
+            message_id, sent = (int(x) for x in line.split())
+        except ValueError:
+            continue
+        yield line, message_id, sent
 
 
 def recorded_id(line):

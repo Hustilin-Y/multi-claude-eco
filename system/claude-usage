@@ -86,7 +86,8 @@ if [ "${1:-}" = "login" ]; then
   login "${2:-}"
 elif [ "${1:-}" = "--cache" ]; then
   exec 9>"$cache/lock"; flock -n 9 || exit 0     # one fetcher at a time (also serialises refresh)
-  if out=$(main) && jq -e '.five_hour' >/dev/null 2>&1 <<<"$out"; then
+  # A plan without a 5-hour limit (Ultra) answers "five_hour": null.
+  if out=$(main) && jq -e 'has("five_hour")' >/dev/null 2>&1 <<<"$out"; then
     printf '%s' "$out" > "$cache/usage.json.tmp" && mv -f "$cache/usage.json.tmp" "$cache/usage.json"
     rm -f "$cache/error"
   else

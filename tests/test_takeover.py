@@ -3,6 +3,7 @@ bridge to it, fitting its viewport to the person's screen, its text fields for a
 the page's server, the tunnel, and how a take-over ends. agent-browser, its stream server, cloudflared and Telegram are fakes; nothing leaves
 the machine."""
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -31,11 +32,12 @@ GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 def tk(lib, monkeypatch):
     """The takeover package, with short waits."""
     from multiclaude import paths, telegram, websocket
-    from multiclaude.takeover import browser, controls, fields, notice, page, run, stream, tunnel, viewport
+    from multiclaude.takeover import browser, controls, fields, modes, notice, page, run, stream, tunnel, viewport
     monkeypatch.setattr(page, "FRAME_WAIT", 0.2)
     monkeypatch.setattr(run, "CHECK_EVERY", 0.02)
     return SimpleNamespace(paths=paths, telegram=telegram, websocket=websocket, browser=browser, controls=controls,
-                           fields=fields, notice=notice, page=page, run=run, stream=stream, tunnel=tunnel, viewport=viewport)
+                           fields=fields, modes=modes, notice=notice, page=page, run=run, stream=stream, tunnel=tunnel,
+                           viewport=viewport)
 
 
 def jpeg(width, height):
@@ -419,6 +421,18 @@ def test_what_isnt_the_fields_in_view_is_refused(tk, result):
 
 # --- the page --------------------------------------------------------------------------------------
 
+@contextlib.contextmanager
+def served(tk, taken, ending, html):
+    """The page's server for the Browser taken, under TOKEN; its root address."""
+    server = tk.page.PageServer(TOKEN, taken, ending, html)
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()  # quick to shut down
+    try:
+        yield f"http://127.0.0.1:{server.port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.fixture
 def page(tk):
     """The page's server for a stream over a socket pair and a fake session, under TOKEN."""
@@ -426,12 +440,19 @@ def page(tk):
     session = FakeSession(tk)
     ending = tk.run.Ending()
     taken = tk.run.Browser(stream, tk.viewport.Fitting(session), tk.fields.Fields(session))
-    server = tk.page.PageServer(TOKEN, taken, ending, tk.page.page_html("Tick **the** box & <tap> Done", time.time() + 60))
-    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()  # quick to shut down
-    yield SimpleNamespace(stream=stream, browser=browser, session=session, ending=ending,
-                          url=f"http://127.0.0.1:{server.port}/{TOKEN}/", root=f"http://127.0.0.1:{server.port}")
-    server.shutdown()
-    server.server_close()
+    html = tk.page.page_html("Tick **the** box & <tap> Done", time.time() + 60, tk.modes.TAKE_OVER)
+    with served(tk, taken, ending, html) as root:
+        yield SimpleNamespace(stream=stream, browser=browser, session=session, ending=ending, url=f"{root}/{TOKEN}/", root=root)
+
+
+@pytest.fixture
+def watched(tk):
+    """The page's server for a watched browser, which has only its stream."""
+    stream, _ = socket_stream(tk)
+    ending = tk.run.Ending()
+    html = tk.page.page_html("Comparing baskets", time.time() + 60, tk.modes.WATCH)
+    with served(tk, tk.run.Browser(stream), ending, html) as root:
+        yield SimpleNamespace(stream=stream, ending=ending, url=f"{root}/{TOKEN}/")
 
 
 def sent_events(page, count):
@@ -457,6 +478,30 @@ def test_the_page_shows_the_task_as_plain_text_under_a_strict_policy(page):
     assert "<p id=\"task-full\">Tick the box &amp; &lt;tap&gt; Done</p>" in body.decode()
     assert "default-src 'none'" in headers["Content-Security-Policy"]
     assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_the_page_has_a_paste_box_where_a_phone_shows_its_paste(page):
+    """The hidden textarea that types into the browser can't show a phone's Paste menu; a box of the page's own can."""
+    body = fetch(page.url)[2].decode()
+
+    assert '<textarea id="paste-text"' in body and 'id="paste-type"' in body
+    assert re.search(r"#paste-text \{[^}]*-webkit-touch-callout: default", body)
+
+
+def test_a_watch_page_says_what_it_is_for(watched):
+    body = fetch(watched.url)[2].decode()
+
+    assert 'data-mode="watch"' in body and "<title>Watching · " in body and 'id="stop-watching"' in body
+
+
+def test_a_watched_browser_shows_its_frames_but_takes_no_input(watched):
+    watched.stream.take(frame_message(jpeg(1280, 633)))
+
+    assert fetch(watched.url + "frame?after=0")[0] == 200
+    assert fetch(watched.url + "input", data={"kind": "press", "x": 0.5, "y": 0.5})[0] == 403
+    assert fetch(watched.url + "screen", data={"width": 390, "height": 664})[0] == 403
+    assert fetch(watched.url + "fields")[0] == 403
+    assert fetch(watched.url + "end", data={"outcome": "done"})[0] == 204 and watched.ending.outcome == "done"
 
 
 def test_the_frame_endpoint_serves_the_latest_frame_once_it_is_newer(page):
@@ -879,8 +924,25 @@ def test_the_command_sends_the_link_and_says_how_it_ended(tk, command, capsys, t
     assert sent["chat_id"] == ALICE_CHAT and "Solve the **CAPTCHA**" in json.loads(sent["rich_message"])["markdown"]
     assert "works for 5 minutes" in json.loads(sent["rich_message"])["markdown"]
     assert method == "editMessageText" and edit["message_id"] == "501" and "reply_markup" not in edit
-    assert json.loads(edit["rich_message"])["markdown"].startswith(tk.notice.ENDINGS[tapped])
+    assert json.loads(edit["rich_message"])["markdown"].startswith(tk.modes.ENDINGS[tapped])
     assert (tk.paths.STATE / "messages" / ALICE_CHAT).read_text().startswith("501 ")
+
+
+def test_a_watch_sends_its_own_link_and_leaves_the_viewport_alone(tk, command, capsys, monkeypatch):
+    sessions = []
+    monkeypatch.setattr(tk.run, "Session", lambda name, home: sessions.append(FakeSession(tk, port=command.server.port))
+                        or sessions[-1])
+    person(command.api, lambda link: (fetch(link + "screen", data={"width": 390, "height": 664}),
+                                      fetch(link + "end", data={"outcome": "done"})))
+
+    assert tk.run.main(["--session", "wolt", "--watch", "--for", "Comparing baskets"]) == 0
+
+    assert capsys.readouterr().out.startswith("done: they stopped watching")
+    (_, sent, _), (_, edit, _) = command.api.calls
+    button = json.loads(sent["reply_markup"])["inline_keyboard"][0][0]
+    assert button["text"] == tk.modes.WATCH.button and "Comparing baskets" in json.loads(sent["rich_message"])["markdown"]
+    assert json.loads(edit["rich_message"])["markdown"].startswith(tk.modes.WATCH.endings["done"])
+    assert sessions[0].set == []
 
 
 def test_the_command_stops_cleanly_when_told_to(tk, command, capsys):
@@ -891,7 +953,7 @@ def test_the_command_stops_cleanly_when_told_to(tk, command, capsys):
 
     assert capsys.readouterr().out.startswith("stopped:")
     assert FakeTunnel.made[-1].closed
-    assert json.loads(command.api.calls[-1][1]["rich_message"])["markdown"].startswith(tk.notice.ENDINGS["stopped"])
+    assert json.loads(command.api.calls[-1][1]["rich_message"])["markdown"].startswith(tk.modes.ENDINGS["stopped"])
 
 
 def test_the_command_needs_a_chat_for_the_link(tk, command, monkeypatch, capsys):

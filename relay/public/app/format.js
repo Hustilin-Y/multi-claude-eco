@@ -12,7 +12,7 @@ const MB_PER_GB = 1024;
 const DOTS = { sent: "ok", nothing: "", failed: "failed", skipped: "warn" };
 
 export function outcomeOf(run) {
-  return Object.hasOwn(DOTS, run.outcome) ?{ label: t(`outcome.${run.outcome}`), dot: DOTS[run.outcome] } : { label: run.outcome, dot: "" };
+  return Object.hasOwn(DOTS, run.outcome) ? { label: t(`outcome.${run.outcome}`), dot: DOTS[run.outcome] } : { label: run.outcome, dot: "" };
 }
 
 /* "today 08:00 · Sent · $0.12 · 4 min": when a run started, how it went, what it cost and how long it took. */
@@ -48,6 +48,12 @@ export function duration(seconds) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return t("dur.h", { h: hours, m: minutes % 60 });
   return t("dur.d", { d: Math.floor(hours / 24), h: hours % 24 });
+}
+
+/* What a plan limit's meter says (Unix seconds): when it resets, or how old it is while the limits are stale. */
+export function limitDetail(resets, staleAsOf, now) {
+  if (staleAsOf) return t("usage.asOf", { time: duration(now - staleAsOf) });
+  return resets > now ? t("usage.resetsIn", { time: duration(resets - now) }) : "";
 }
 
 /* A moment (Unix seconds) in timeZone: "today 21:00", "yesterday 08:00", "tomorrow 09:00", "Sun 18 Oct, 10:00". */

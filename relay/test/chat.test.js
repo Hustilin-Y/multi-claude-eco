@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 
-import { BACKFILL, EVENTS_KEPT, EVENTS_KEPT_FOR, EVENT_MAX, REPLY_MAX, SENDS_PER_MINUTE, chatEnvelope, chatMessage, fitted } from "../src/chat.js";
+import { BACKFILL, BODY_MAX, CURSOR_MAX, EVENTS_KEPT, EVENTS_KEPT_FOR, EVENT_MAX, REPLY_MAX, SENDS_PER_MINUTE, chatEnvelope, chatMessage,
+  fitted } from "../src/chat.js";
 import relay from "../src/index.js";
 import { fakeSocket, namespaceOf, newRelay } from "./fakes.js";
 
@@ -121,6 +122,36 @@ test("init data with a wrong hash or over a day old gets 401", async (t) => {
     signed().replace("query_id=AAH", "query_id=AAX")]) {
     assert.equal((await send(env, "hi", { initData })).status, 401);
     assert.equal((await relay.fetch(fromPage("feed", initData, { after: 0 }), env)).status, 401);
+  }
+  assert.deepEqual(vm.sent, []);
+});
+
+test("init data the relay signed for one of the person's pages can't send, read the feed or ask for history", async (t) => {
+  const { vm, env } = await chatRelay(t);
+  const page = "https://home.example/";
+  await relay.fetch(new Request(`https://relay.test/panel/${ALICE}`, { method: "PUT",
+    body: JSON.stringify({ tabs: [{ title: "Home", url: page }] }), headers: { authorization: "Bearer vm-token" } }), env);
+  const minted = await relay.fetch(new Request("https://relay.test/app/page-token", { method: "POST",
+    body: JSON.stringify({ url: page }), headers: { authorization: `tma ${signed()}` } }), env);
+  assert.equal(minted.status, 200);
+  const { data } = await minted.json();
+
+  assert.equal((await send(env, "hi", { initData: data })).status, 401);
+  for (const [path, body] of [["feed", { after: 0 }], ["history", { cursor: null }]]) {
+    assert.equal((await relay.fetch(fromPage(path, data, body), env)).status, 401, path);
+  }
+  assert.deepEqual(vm.sent, []);
+});
+
+test("a read or a history request over 64 KB is turned away, and so is a cursor that isn't an object or is over 1 KB", async (t) => {
+  const { vm, env } = await chatRelay(t);
+  const pad = "x".repeat(BODY_MAX);
+  assert.equal((await relay.fetch(fromPage("feed", signed(), { after: 0, pad }), env)).status, 413);
+  assert.equal((await relay.fetch(fromPage("history", signed(), { cursor: null, pad }), env)).status, 413);
+  for (const cursor of ["s.jsonl", ["s.jsonl", 100], 7, { file: "x".repeat(CURSOR_MAX) }]) {
+    const reply = await relay.fetch(fromPage("history", signed(), { cursor }), env);
+    assert.equal(reply.status, 400, typeof cursor);
+    assert.deepEqual(await reply.json(), { error: "not a cursor" });
   }
   assert.deepEqual(vm.sent, []);
 });

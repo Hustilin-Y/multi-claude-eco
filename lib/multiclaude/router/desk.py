@@ -10,14 +10,15 @@ import threading
 import time
 import traceback
 
-from multiclaude import addons, background, bot, config, jsonfile, paths, telegram
+from multiclaude import addons, background, bot, config, jsonfile, paths, talking, telegram
 from multiclaude import users as registry
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
 from multiclaude.router import (about, asks, conversations, hibernate, kept_queue, limits, mcp_login, panel, plugins, poller, recovery,
-                                relay_entrance, switching, telegram_entrance, usage, work)
+                                relay_entrance, switching, telegram_entrance, told, usage, work)
 from multiclaude.router import inbound as messages
 from multiclaude.router.session import Session
+from multiclaude.router.system_updates import SystemUpdates
 from multiclaude.router.upgrade import Upgrader
 
 POLL = 0.5
@@ -72,6 +73,7 @@ class Desk:
         self.workers = {}                # session name -> the Worker for its queue
         self.limits = limits.LimitAlerts()
         self.upgrader = Upgrader()
+        self.system_updates = SystemUpdates()
         self.hibernator = hibernate.Hibernator()
         self.poller = poller.PollerWatch(self.desk) if self.desk else None
         self.network = recovery.Network(recovery.targets())
@@ -194,6 +196,7 @@ class Desk:
             survive("routing from the relay", self.relay_inbound, envelope)
             self.relay.done(envelope)
         survive("taking reload requests", plugins.take_reload_requests, self.users, now)
+        survive("taking messages from programs", told.take, self.users, now)
         for user in list(self.users.values()):
             survive(f"{user.name}'s assistant", self.tend, user, now)
         for outage in self.network.take_ended():
@@ -201,6 +204,7 @@ class Desk:
         self.send_held(now)
         self.panel.tick(now)
         self.upgrader.tick(now, self.sessions(), self.users.get(self.owner))
+        self.system_updates.tick(now, self.sessions(), self.users.get(self.owner))
         self.hibernator.tick(now, list(self.users.values()))
         addons.call("on_tick", self, now)
         if self.desk:
@@ -446,6 +450,7 @@ class Desk:
         (on_message): to, another person's whose message it answers (writer_of), or user's own."""
         to = to or user
         to.pickups.cancel()  # with a new message the assistant carries on anyway, its last turn in view
+        talking.mark(user.chat_id)  # a scheduled job's message waits for a pause in what they're saying
         if msg.via and not msg.reaction:
             telegram.ChatHistory(msg.chat).pass_on(msg.msg_id, to.name, msg.via.msg_id)  # what user sends next follows it
         if not any(addons.call("on_message", to, msg, now)):

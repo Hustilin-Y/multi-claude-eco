@@ -23,6 +23,8 @@ DEFAULT_EXPIRES, MAX_EXPIRES = 86400, 7 * 86400
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 DEDUPE_WAIT = 5  # seconds a send waits for one with the same dedupe key still on its way, then 429
 BUTTONS_WAIT = 5  # seconds Telegram may ask to wait before the buttons go on, waited for within the send
+
+
 class LockMap:
     """A lock per key, kept only while someone holds or waits for it, so the map never grows with
     the messages a router has seen: with LOCKS[key]: ..."""
@@ -267,8 +269,9 @@ def keep(chat, msg_id, service, text, rows, once, expires, media, answer=None, g
         store.live_remove(chat, msg_id)
 
 
-# Telegram's answers to an edit that mean there's nothing left to take off.
-GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified", re.I)
+# Telegram's answers to an edit that mean there's nothing left to take off, or nobody left to see it.
+GONE_RE = re.compile(r"message to edit not found|message can't be edited|message is not modified"
+                     r"|bot was blocked by the user|user is deactivated|chat not found|bot was kicked", re.I)
 
 
 def call_until_gone(method, **params):

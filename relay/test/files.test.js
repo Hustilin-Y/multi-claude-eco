@@ -15,8 +15,9 @@ const BOB = 101;
 const KEY = "aB3_dE6-gH9iJ2kL5mN8oP1qR4sT7uV0";
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x42]);
 
-function signed({ id = ALICE, authDate = NOW / 1000 } = {}) {
-  const fields = { auth_date: String(authDate), query_id: "AAH", signature: "sig", user: JSON.stringify({ id, first_name: "A" }) };
+function signed({ id = ALICE, authDate = NOW / 1000, page } = {}) {
+  const fields = { auth_date: String(authDate), query_id: "AAH", signature: "sig", user: JSON.stringify({ id, first_name: "A" }),
+    ...(page ? { page } : {}) };
   const checked = Object.keys(fields).sort().map((key) => `${key}=${fields[key]}`).join("\n");
   const secret = createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
   return new URLSearchParams({ ...fields, hash: createHmac("sha256", secret).update(checked).digest("hex") }).toString();
@@ -56,6 +57,12 @@ test("another member, or a page without a signature, doesn't get it", async (t) 
   assert.equal((await get(e, { initData: signed({ authDate: NOW / 1000 - 25 * 3600 }) })).status, 401);
 });
 
+test("init data signed for one of the reader's own pages doesn't get the file", async (t) => {
+  const e = env(t);
+  await put(e);
+  assert.equal((await get(e, { initData: signed({ page: "https://home.example/" }) })).status, 401);
+});
+
 test("only the VM puts, and only what fits", async (t) => {
   const e = env(t);
   assert.equal((await put(e, { token: "nope" })).status, 401);
@@ -76,8 +83,12 @@ test("an unknown key or a file over a day old is not found", async (t) => {
   assert.equal((await get(e)).status, 404);
 });
 
-test("with no file store bound, both ways say so", async (t) => {
+test("with no file store bound (no R2 on the account), both ways say so, but only to the VM and to a signed page", async (t) => {
   const e = env(t, { bucket: null });
   assert.equal((await put(e)).status, 503);
-  assert.equal((await get(e)).status, 503);
+  assert.equal((await put(e, { token: "nope" })).status, 401);
+  const answer = await get(e);
+  assert.equal(answer.status, 503);
+  assert.deepEqual(await answer.json(), { error: "no file store" });
+  assert.equal((await get(e, { initData: null })).status, 401);
 });

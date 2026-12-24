@@ -16,7 +16,7 @@ USAGE = {"five_hour": {"utilization": 40.0, "resets_at": "2099-01-01T00:00:00+00
 
 class FakeAnthropic:
     def __init__(self):
-        self.requests, self.valid_token = [], "fresh-access"
+        self.requests, self.valid_token, self.usage = [], "fresh-access", USAGE
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -33,7 +33,7 @@ class FakeAnthropic:
             def do_GET(self):
                 fake.requests.append(("GET", self.path, dict(self.headers), None))
                 ok = self.headers.get("Authorization") == f"Bearer {fake.valid_token}"
-                self.reply(200 if ok else 401, USAGE if ok else {"error": "expired"})
+                self.reply(200 if ok else 401, fake.usage if ok else {"error": "expired"})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -96,6 +96,17 @@ def test_a_rejected_token_is_refreshed_once(tmp_path, anthropic):
 
     assert r.returncode == 0
     assert [m for m, *_ in anthropic.requests] == ["GET", "POST", "GET"]
+
+
+def test_caches_usage_of_a_plan_without_a_five_hour_limit(tmp_path, anthropic):
+    anthropic.usage = {"five_hour": None, "seven_day": {"utilization": 0.0, "resets_at": "2099-01-01T00:00:00+00:00"}}
+    credentials(tmp_path, "fresh-access", 3600)
+
+    run(tmp_path, anthropic, "--cache")
+
+    cache = tmp_path / ".cache" / "claude-usage"
+    assert json.loads((cache / "usage.json").read_text()) == anthropic.usage
+    assert not (cache / "error").exists()
 
 
 def test_login_prints_an_authorize_url(tmp_path, anthropic):

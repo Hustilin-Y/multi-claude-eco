@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=8, interactive-widget=resizes-visual">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>Your turn · {{BOT_NAME}}</title>
+<title>{{TITLE}} · {{BOT_NAME}}</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -39,6 +39,9 @@
   #more-toggle { flex: none; width: 30px; height: 30px; padding: 0; color: var(--muted); font-weight: 700; }
   #cant { flex: none; padding: 5px 10px; font-size: 14px; color: var(--muted); }
   #done { flex: none; padding: 6px 16px; border-color: var(--done); background: var(--done); color: var(--done-fg); font-weight: 700; }
+  #stop-watching { flex: none; padding: 6px 14px; font-weight: 600; }
+  /* A watch shows the browser only: the take-over's controls give way to Stop watching. */
+  [data-mode="watch"] .take-over-only, [data-mode="take-over"] .watch-only { display: none !important; }
   #more {  /* the task in full, how it's going and how it works, over the browser so it keeps its size */
     position: absolute; top: 100%; left: 0; right: 0; max-height: 60vh; overflow: auto; padding: 12px 16px 4px;
     background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.15);
@@ -81,6 +84,25 @@
   #typing-keys button { width: 44px; height: 40px; border-radius: 10px; font-size: 20px; }
   .typing #typing-keys { display: flex; }
   .typing #keyboard, .ended #keyboard, .ended #typing-keys { display: none; }
+  #paste-open {
+    position: absolute; right: calc(max(12px, env(safe-area-inset-right)) + 56px); bottom: max(12px, env(safe-area-inset-bottom));
+    height: 44px; min-width: 44px; padding: 0 12px; font-size: 20px; opacity: 0.85;
+  }
+  .typing #paste-open, .ended #paste-open, .ended #paste { display: none; }
+  #paste {  /* a text box of the page's own, where a phone's Paste works, typed into the browser in one go */
+    position: absolute; left: 12px; right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 3;
+    max-width: 28em; margin: 0 auto; padding: 12px; border-radius: 12px; display: flex; flex-direction: column; gap: 8px;
+    background: var(--bg); border: 1px solid var(--line); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.2);
+  }
+  #paste[hidden] { display: none; }
+  #paste-text {
+    width: 100%; min-height: 3em; padding: 8px; border: 1px solid var(--line); border-radius: 8px; resize: none;
+    font: 16px/1.3 ui-monospace, Menlo, monospace; color: var(--fg); background: var(--bg);
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+  #paste .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  #paste .actions button { padding: 6px 16px; }
+  #paste-type { border-color: var(--done); background: var(--done); color: var(--done-fg); font-weight: 700; }
   #hold-mark {  /* a finger held long enough to press and drag */
     display: none; position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px;
     border: 3px solid var(--focus); border-radius: 50%; pointer-events: none;
@@ -91,19 +113,21 @@
   body:not(.mouse) .mouse-only, .mouse .touch-only { display: none !important; }
 </style>
 </head>
-<body data-bot="{{BOT_NAME}}" data-expires="{{EXPIRES}}">
+<body data-bot="{{BOT_NAME}}" data-expires="{{EXPIRES}}" data-mode="{{MODE}}">
 <header id="top">
   <div id="bar">
     <button type="button" id="task" aria-expanded="false" aria-controls="more">{{TASK}}</button>
     <button type="button" id="more-toggle" aria-label="How it works" aria-controls="more">?</button>
-    <button type="button" id="cant">I can't do it</button>
-    <button type="button" id="done">Done</button>
+    <button type="button" id="cant" class="take-over-only">I can't do it</button>
+    <button type="button" id="done" class="take-over-only">Done</button>
+    <button type="button" id="stop-watching" class="watch-only">Stop watching</button>
   </div>
   <div id="more" hidden>
     <p id="task-full">{{TASK}}</p>
     <p id="status"><span id="state-text">Connecting…</span> · <span id="time-left"></span></p>
-    <p class="help touch-only">Tap to click and drag to scroll. To press and drag, as on a slider or a "press and hold" button, touch and hold until a ring shows, then move. Pinch to zoom in. Tapping a text box brings up your keyboard; if it doesn't, tap ⌨.</p>
-    <p class="help mouse-only">Click, drag and scroll in the browser as usual. Click in the page, then type: your keyboard types into it.</p>
+    <p class="help take-over-only touch-only">Tap to click and drag to scroll. To press and drag, as on a slider or a "press and hold" button, touch and hold until a ring shows, then move. Pinch to zoom in. Tapping a text box brings up your keyboard; if it doesn't, tap ⌨. To paste, tap the text box in the page, then 📋: paste into the box that opens and tap Type it.</p>
+    <p class="help take-over-only mouse-only">Click, drag and scroll in the browser as usual. Click in the page, then type: your keyboard types into it.</p>
+    <p class="help watch-only">You're watching {{BOT_NAME}} work in its browser, live. Nothing you do here reaches it. Pinch to zoom in.</p>
   </div>
 </header>
 <main id="view">
@@ -113,14 +137,23 @@
   </div>
   <p id="state" class="float" role="status">Connecting…</p>
   <p id="ended-note" role="status"></p>
-  <button type="button" id="keyboard" class="float touch-only" aria-label="Type">⌨<span class="label">Type</span></button>
-  <div id="typing-keys" class="touch-only">
+  <button type="button" id="keyboard" class="float touch-only take-over-only" aria-label="Type">⌨<span class="label">Type</span></button>
+  <button type="button" id="paste-open" class="float touch-only take-over-only paste-open" aria-label="Paste">📋</button>
+  <div id="typing-keys" class="touch-only take-over-only">
+    <button type="button" class="float paste-open" aria-label="Paste">📋</button>
     <button type="button" class="float" data-key="Backspace" aria-label="Delete">⌫</button>
     <button type="button" class="float" data-key="Enter" aria-label="Enter">↵</button>
     <button type="button" class="float" data-key="Tab" aria-label="Tab">⇥</button>
   </div>
   <div id="hold-mark"></div>
 </main>
+<div id="paste" role="dialog" aria-label="Paste into the browser" hidden>
+  <textarea id="paste-text" rows="2" placeholder="Touch and hold here, then Paste" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  <div class="actions">
+    <button type="button" id="paste-cancel">Cancel</button>
+    <button type="button" id="paste-type">Type it</button>
+  </div>
+</div>
 <script>
 "use strict";
 /*
@@ -173,8 +206,11 @@ const painter = screen.getContext("2d");
 const keys = document.getElementById("keys");
 const task = document.getElementById("task");
 const more = document.getElementById("more");
+const pasteBox = document.getElementById("paste");
+const pasteText = document.getElementById("paste-text");
 const botName = document.body.dataset.bot;
 const expires = Number(document.body.dataset.expires);
+const watching = document.body.dataset.mode === "watch";
 
 const waiting = [];                  // requests not sent yet, oldest first: {path, body, then}
 let sending = false;
@@ -201,6 +237,29 @@ start();
 
 function start() {
   settleInTelegram();
+  task.addEventListener("click", toggleMore);
+  document.getElementById("more-toggle").addEventListener("click", toggleMore);
+  view.addEventListener("pointerdown", closeMore, true);
+  view.addEventListener("contextmenu", (event) => event.preventDefault());
+  new ResizeObserver(() => {
+    layOut();
+    if (!watching) fitLater();
+  }).observe(view);
+  showTimeLeft();
+  setInterval(showTimeLeft, MINUTE / 4);
+  followFrames();
+  if (watching) startWatching();
+  else takeHold();
+}
+
+/** Watching: the browser shows as it is, scaled to the page, until Stop watching. */
+function startWatching() {
+  document.getElementById("stop-watching").addEventListener("click",
+    () => finish("done", "You stopped watching; you can close this page."));
+}
+
+/** A take-over: the person's mouse, fingers and keyboard reach the browser, fitted to their screen. */
+function takeHold() {
   document.body.classList.toggle("mouse", matchMedia("(pointer: fine)").matches);
   document.addEventListener("pointermove", useMouseLayout);
   screen.addEventListener("pointerdown", (event) => (isMouse(event) ? pressMouse(event) : startTouch(event)));
@@ -209,34 +268,26 @@ function start() {
   screen.addEventListener("pointercancel", cancelTouch);
   screen.addEventListener("touchend", keyboardForTap);
   pane.addEventListener("pointerdown", tapBeside);
-  view.addEventListener("pointerdown", closeMore, true);
   view.addEventListener("wheel", turnWheel, { passive: false });
-  view.addEventListener("contextmenu", (event) => event.preventDefault());
   keys.addEventListener("keydown", keyDown);
   keys.addEventListener("input", typeKeys);
   keys.addEventListener("focus", startTyping);
   keys.addEventListener("blur", stopTyping);
   document.addEventListener("keydown", typeFromAnywhere);
   document.getElementById("keyboard").addEventListener("click", openKeyboardByHand);
+  for (const button of document.querySelectorAll(".paste-open")) button.addEventListener("click", openPaste);
+  document.getElementById("paste-type").addEventListener("click", typePasted);
+  document.getElementById("paste-cancel").addEventListener("click", closePaste);
   for (const button of document.querySelectorAll("[data-key]")) {
     button.addEventListener("pointerdown", (event) => event.preventDefault());  // the keyboard stays up
     button.addEventListener("click", () => pressKeyButton(button.dataset.key));
   }
-  task.addEventListener("click", toggleMore);
-  document.getElementById("more-toggle").addEventListener("click", toggleMore);
   document.getElementById("done").addEventListener("click",
     () => finish("done", `✅ Done, thank you. ${botName} carries on; you can close this page.`));
   document.getElementById("cant").addEventListener("click",
     () => finish("gave-up", `Thanks for trying. ${botName} takes it from here; you can close this page.`));
   window.visualViewport?.addEventListener("resize", followVisibleArea);
   window.visualViewport?.addEventListener("scroll", followVisibleArea);
-  new ResizeObserver(() => {
-    layOut();
-    fitLater();
-  }).observe(view);
-  showTimeLeft();
-  setInterval(showTimeLeft, MINUTE / 4);
-  followFrames();
   followFields();
 }
 
@@ -776,6 +827,41 @@ function sendText(text) {
   }
 }
 
+/**
+ * 📋: a box of the page's own, outside the browser's picture, where a phone shows its Paste on a touch
+ * and hold (the hidden textarea can't show it). What it holds is typed into the field the browser has
+ * the focus in, in one go.
+ */
+function openPaste() {
+  pasteText.value = "";
+  pasteBox.hidden = false;
+  pasteText.focus();
+  fillFromClipboard();
+}
+
+/** Where the page may read the clipboard, the box starts with it; elsewhere the person pastes. */
+async function fillFromClipboard() {
+  try {
+    const text = await navigator.clipboard?.readText();
+    if (text && !pasteText.value && !pasteBox.hidden) pasteText.value = text;
+  } catch {
+    // Not allowed here, as in Telegram's in-app browser: the person pastes into the box themselves.
+  }
+}
+
+function typePasted() {
+  const text = pasteText.value;
+  closePaste();
+  sendText(text);
+  forgetTyped();
+}
+
+function closePaste() {
+  pasteText.value = "";
+  pasteText.blur();
+  pasteBox.hidden = true;
+}
+
 /** Sends an action to the browser; then, if given, runs once the server has taken it. */
 function send(action, then) {
   enqueue("input", action, then);
@@ -880,7 +966,7 @@ function settleInTelegram() {
   post("web_app_ready");
   post("web_app_expand");
   post("web_app_setup_swipe_behavior", { allow_vertical_swipe: false });
-  post("web_app_setup_closing_behavior", { need_confirmation: true });
+  post("web_app_setup_closing_behavior", { need_confirmation: !watching });
 }
 
 function end(note) {
