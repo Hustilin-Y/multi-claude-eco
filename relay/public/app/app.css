@@ -12,6 +12,11 @@
   --destructive: var(--tg-theme-destructive-text-color, #e53935);
   --ok: #34c759;
   --warn: #ff9f0a;
+  /* Telegram's safe areas (Mini Apps 8.0+), the browser's before that. */
+  --safe-top: calc(var(--tg-safe-area-inset-top, env(safe-area-inset-top, 0px)) + var(--tg-content-safe-area-inset-top, 0px));
+  --safe-bottom: calc(var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
+  --safe-left: var(--tg-safe-area-inset-left, env(safe-area-inset-left, 0px));
+  --safe-right: var(--tg-safe-area-inset-right, env(safe-area-inset-right, 0px));
   color-scheme: light dark;
 }
 
@@ -48,7 +53,7 @@ main {
   position: fixed;
   top: 8px;
   left: 50%;
-  z-index: 1;
+  z-index: 3;
   max-width: calc(100% - 32px);
   margin: 0;
   padding: 6px 14px;
@@ -126,6 +131,50 @@ button.row:active { background: var(--separator); }
   cursor: pointer;
 }
 .segmented button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+
+/* The one tab bar. Every tab but Settings is one fixed column the size of the viewport: the bar on
+ * top and the tab taking the rest, so only the tab's own content scrolls. */
+.tab-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  margin: 0 auto;
+  max-width: 640px;
+  padding: calc(6px + var(--safe-top)) calc(16px + var(--safe-right)) 6px calc(16px + var(--safe-left));
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--bg);
+}
+.tab-bar button {
+  flex: 1 0 auto;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--hint);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tab-bar button[aria-selected="true"] { background: var(--card); color: var(--text); }
+body.full-tab {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  height: var(--tg-viewport-height, 100dvh);
+  overflow: hidden;
+}
+body.full-tab .tab-bar { position: static; flex: none; width: 100%; }
+.page {
+  flex: 1;
+  min-height: 0;
+  padding: 4px calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(16px + var(--safe-left));
+}
+.page iframe { display: block; width: 100%; height: 100%; border: 0; border-radius: 12px; background: var(--card); }
+.page-error { margin: 24px 16px; color: var(--hint); text-align: center; }
 
 .switch {
   appearance: none;

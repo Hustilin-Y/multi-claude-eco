@@ -65,7 +65,7 @@ from multiclaude import config, paths
 from multiclaude.log import log
 
 ALL = ("slack", "siri", "voice-notes", "stickers", "locations", "reminders", "quiet-hours", "model-fallback",
-       "skill-notes", "backup", "service-notify", "chat")
+       "skill-notes", "backup", "service-notify", "chat-tidy", "chat")
 
 
 class _Listing:

@@ -1,5 +1,7 @@
 """Contract tests for tg, the assistants' Telegram client, against a fake Bot API."""
 import json
+import os
+import time
 
 import pytest
 
@@ -9,6 +11,38 @@ from conftest import BOB_CHAT, CHAT, nowhere
 def rich(call):
     """The rich message a sendRichMessage or editMessageText call carried."""
     return json.loads(call[1]["rich_message"])
+
+
+AS_A_JOB = {"ASSISTANT_USER": "alice", "ASSISTANT_JOB": "1"}
+PAUSE = 3 * 60  # talking.PAUSE
+
+
+def talking_mark(tg, chat=CHAT):
+    return tg.root / "state" / "talking" / chat
+
+
+def test_the_live_assistants_messages_mark_the_chat_as_talking_and_others_dont(tg):
+    tg("send", "hi")
+    tg("send", "hi", env=AS_A_JOB)
+    assert not talking_mark(tg).exists()
+
+    tg("send", "hi", env={"ASSISTANT_USER": "alice"})
+
+    assert talking_mark(tg).exists()
+
+
+def test_a_jobs_message_waits_for_a_pause_in_the_talk_unless_it_cant_wait(tg):
+    tg("send", "hi", env={"ASSISTANT_USER": "alice"})
+    almost = time.time() - (PAUSE - 1.5)
+    os.utime(talking_mark(tg), (almost, almost))
+    started = time.monotonic()
+
+    tg("ask", "--now", "Leave by 9:35?", "Driving", "Bus", env=AS_A_JOB)
+    assert time.monotonic() - started < 1
+    tg("send", "Watch 13:00: nothing new", env=AS_A_JOB)
+
+    assert time.monotonic() - started >= 1
+    assert tg.api.methods() == ["sendRichMessage"] * 3
 
 
 def test_send_text_prints_and_records_the_message_id(tg):
@@ -274,6 +308,21 @@ def test_usage(tg):
     assert r.returncode == 2 and "tg send" in r.stdout
 
 
+@pytest.mark.parametrize("args", [("send", "--help"), ("send", "--sound", "-h"), ("edit", "501", "--help"),
+                                  ("ask", "--help", "Yes", "No"), ("react", "501", "-h")])
+def test_a_command_asked_for_help_prints_the_usage_and_sends_nothing(tg, args):
+    r = tg(*args)
+
+    assert "tg send" in r.stdout and tg.api.calls == []
+
+
+def test_text_that_mentions_help_or_follows_a_double_dash_is_sent(tg):
+    tg("send", "Try tg --help")
+    tg("send", "--", "--help")
+
+    assert [rich(call)["markdown"] for call in tg.api.calls] == ["Try tg --help", "--help"]
+
+
 def test_a_message_telegram_cant_be_reached_for_is_held_and_goes_out_first_next_time(tg, tmp_path):
     shot = tmp_path / "shot.png"
     shot.write_bytes(b"png")
@@ -299,7 +348,7 @@ def test_a_message_telegram_cant_be_reached_for_is_held_and_goes_out_first_next_
 def test_add_ins_hear_later_of_a_held_message_but_not_of_a_jobs(tg):
     offline = {"TG_API_BASE": nowhere(), "TG_CONNECT_WITHIN": "1", "ASSISTANT_USER": "alice"}
     tg("send", "live", env=offline, check=False)
-    tg("send", "a job's", env={**offline, "ASSISTANT_JOB": "1"}, check=False)
+    tg("send", "--now", "a job's", env={**offline, "ASSISTANT_JOB": "1"}, check=False)
 
     live, job = (json.loads(path.read_text()) for path in sorted((tg.root / "state" / "outbox" / CHAT).glob("*.json")))
     assert live["told"]["sender"] == "alice" and live["told"]["record"]["markdown"] == "live"
@@ -417,3 +466,16 @@ def test_an_edit_of_a_message_whose_kept_question_cant_be_read_is_refused(tg):
     assert tg("edit", "900", "Printed!", check=False).returncode != 0
     assert tg("edit", "x9", "Printed!", check=False).returncode != 0
     assert tg.api.calls == []
+
+
+def test_an_edit_of_a_tg_ask_question_or_a_checklist_goes_through(tg):
+    asks = tg.root / "state" / "asks" / CHAT
+    asks.mkdir(parents=True)
+    (asks / "900.json").write_text(json.dumps({"question": "Postgres?", "options": ["Yes", "No"]}))
+    (asks / "901.json").write_text(json.dumps({"question": "Packing", "options": ["Passport"], "kind": "checklist"}))
+
+    tg("edit", "900", "Postgres?\n\n✅ Yes")
+    tg("edit", "901", "Packing for Friday")
+
+    assert [(method, fields["message_id"]) for method, fields, *_ in tg.api.calls] == [
+        ("editMessageText", "900"), ("editMessageText", "901")]

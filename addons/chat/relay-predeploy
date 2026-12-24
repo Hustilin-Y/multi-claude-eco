@@ -1,19 +1,33 @@
 #!/usr/bin/env bash
-# Run by `assistant relay deploy` before the upload, with the Cloudflare token and account in the
-# environment: the R2 bucket the Worker binds as ADDON_FILES (relay-wrangler.toml: files add-ins make
-# for one person, such as a camera picture) has to exist before the deploy, and keeps nothing over a
-# day. Both steps look first, so a second deploy changes nothing.
+# Run by `assistant relay deploy` before the upload, with the Cloudflare credentials and the deploy's
+# Worker config ($RELAY_DEPLOY_CONFIG) in the environment: binds the Worker (ADDON_FILES) to the R2
+# bucket for files add-ins make for one person (chat.put_file), made first with its one-day rule.
+# Without R2 on the account (Cloudflare wants a payment method first, even on the free plan) the relay
+# goes up without it, and its file routes answer 503. Each step looks first, so a second deploy changes nothing.
 set -euo pipefail
 
 BUCKET=addon-files
 RULE=expire-1d
 WRANGLER=${WRANGLER:-wrangler@4.149.0}
 
-buckets=$(npx --yes "$WRANGLER" r2 bucket list 2>/dev/null || true)
-if ! grep -qE "(^|[[:space:]])$BUCKET\$" <<< "$buckets"; then
-  npx --yes "$WRANGLER" r2 bucket create "$BUCKET"
-fi
-rules=$(npx --yes "$WRANGLER" r2 bucket lifecycle list "$BUCKET" 2>/dev/null || true)
-if ! grep -q "$RULE" <<< "$rules"; then
-  npx --yes "$WRANGLER" r2 bucket lifecycle add "$BUCKET" "$RULE" --expire-days 1 --force >/dev/null
+wrangler() {
+  npx --yes "$WRANGLER" "$@"
+}
+
+# The bucket and its one-day rule are there, made if they weren't. A listing that fails reads as
+# empty: making what's missing is what tells whether R2 is there.
+bucket_ready() {
+  local buckets rules
+  buckets=$(wrangler r2 bucket list 2>/dev/null) || true
+  if ! grep -qE "(^|[[:space:]])$BUCKET\$" <<< "$buckets"; then
+    wrangler r2 bucket create "$BUCKET" >/dev/null 2>&1 || return 1
+  fi
+  rules=$(wrangler r2 bucket lifecycle list "$BUCKET" 2>/dev/null) || true
+  grep -q "$RULE" <<< "$rules" || wrangler r2 bucket lifecycle add "$BUCKET" "$RULE" --expire-days 1 --force >/dev/null 2>&1
+}
+
+if bucket_ready; then
+  printf '\n[[r2_buckets]]\nbinding = "ADDON_FILES"\nbucket_name = "%s"\n' "$BUCKET" >> "$RELAY_DEPLOY_CONFIG"
+else
+  echo "Chat: this Cloudflare account has no R2, so the relay goes up without add-in files, and the pictures add-ins show in their tabs won't load. To have them, turn R2 on in the Cloudflare dashboard (it asks for a payment method, even on the free plan) and run assistant relay deploy again." >&2
 fi

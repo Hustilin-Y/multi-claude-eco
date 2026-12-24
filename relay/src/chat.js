@@ -14,7 +14,7 @@
  * conversation so far (a "chat_open" envelope, with backfill), and a read once a minute after that
  * keeps it coming; older history is asked for when the page scrolls up (askVm).
  */
-import { initDataOf, webAppUser } from "./panel.js";
+import { fieldsOf, initDataOf, postedText, webAppUser } from "./panel.js";
 import { REQUEST_ID_RE, answerFromVm, askVm, fromTheVm, newRequestId, relayObject } from "./vm.js";
 
 export const SEND_SIGNED_FOR = 60 * 60;          // s: how old init data may be to send a message
@@ -25,7 +25,8 @@ export const EVENTS_KEPT_FOR = 24 * 60 * 60 * 1000;
 export const EVENT_MAX = 16 * 1024;              // bytes of one event's JSON
 export const REPLY_MAX = 256 * 1024;             // bytes of an assist_result that carries data (never cut)
 export const ADDON_STATE_MAX = 64 * 1024;        // and of an add-in's state for its tab, kept one per add-in
-export const BODY_MAX = 64 * 1024;               // bytes of a message the page posts
+export const BODY_MAX = 64 * 1024;               // bytes of what the page posts
+export const CURSOR_MAX = 1024;                  // bytes of the history cursor the page hands back
 export const TEXT_MAX = 16000;                   // characters of a message
 export const SENDS_PER_MINUTE = 20;
 export const BACKFILL = 50;                      // events a page's first read gets
@@ -69,8 +70,8 @@ async function signedPerson(request, env, sending) {
 async function send(request, env) {
   const { user, initData, refused } = await signedPerson(request, env, true);
   if (refused) return refused;
-  const body = await request.text();
-  if (body.length > BODY_MAX) return Response.json({ error: "too large" }, { status: 413 });
+  const body = await postedText(request, BODY_MAX);
+  if (body === null) return tooLarge();
   const message = chatMessage(body);
   if (!message) return Response.json({ error: "not a message" }, { status: 400 });
   return inObject(env, "send", user, { envelope: chatEnvelope(user, initData, message) });
@@ -127,7 +128,9 @@ function waitingIds(waiting) {
 async function feed(request, env) {
   const { user, refused } = await signedPerson(request, env, false);
   if (refused) return refused;
-  const { after, waiting } = await request.json().catch(() => ({}));
+  const body = await postedText(request, BODY_MAX);
+  if (body === null) return tooLarge();
+  const { after, waiting } = fieldsOf(body);
   return inObject(env, "feed", user, { after: Math.max(0, Number(after) || 0), waiting: waitingIds(waiting) });
 }
 
@@ -135,13 +138,26 @@ async function feed(request, env) {
 async function history(request, env) {
   const { user, refused } = await signedPerson(request, env, false);
   if (refused) return refused;
-  const { cursor } = await request.json().catch(() => ({}));
+  const body = await postedText(request, BODY_MAX);
+  if (body === null) return tooLarge();
+  const { cursor = null } = fieldsOf(body);
+  if (!isCursor(cursor)) return Response.json({ error: "not a cursor" }, { status: 400 });
   const member = await inObject(env, "member", user, {});
   if (member.status !== 204) return member;
   const id = newRequestId();
   const { answer, late } = await askVm(env, { envelope_id: historyEnvelopeId(id), type: "chat_history",
-    payload: { id, user, cursor: cursor ?? null } }, HISTORY_WAIT_FOR);
+    payload: { id, user, cursor } }, HISTORY_WAIT_FOR);
   return late ? Response.json({ error: "late" }, { status: 504 }) : Response.json(answer);
+}
+
+/* What the VM gave the page to ask for older history with: null, or an object the VM reads itself. */
+function isCursor(cursor) {
+  return cursor === null
+    || (typeof cursor === "object" && !Array.isArray(cursor) && bytes(JSON.stringify(cursor)) <= CURSOR_MAX);
+}
+
+function tooLarge() {
+  return Response.json({ error: "too large" }, { status: 413 });
 }
 
 function historyEnvelopeId(id) {
@@ -171,7 +187,7 @@ async function historyFromVm(request, env, [, id]) {
   return answerFromVm(env, historyEnvelopeId(id), body);
 }
 
-/* --- files: an add-in's file for one reader (env.ADDON_FILES, an R2 bucket) --- */
+/* --- files: an add-in's file for one reader (env.ADDON_FILES, an R2 bucket, bound only where the account has R2) --- */
 
 /* The VM puts a file an add-in made for one person: ?reader=<Telegram id>. Kept a day. */
 async function fileFromVm(request, env, [, addon, key]) {
@@ -192,9 +208,9 @@ async function fileFromVm(request, env, [, addon, key]) {
 
 /* The page gets a file put for the person it is signed for, while it is under a day old. */
 async function fileForPage(request, env, [, addon, key]) {
-  if (!env.ADDON_FILES) return Response.json({ error: "no file store" }, { status: 503 });
   const { user, refused } = await signedPerson(request, env, false);
   if (refused) return refused;
+  if (!env.ADDON_FILES) return Response.json({ error: "no file store" }, { status: 503 });
   if (!FILE_ADDON_RE.test(addon) || !FILE_KEY_RE.test(key)) return Response.json({ error: "not found" }, { status: 404 });
   const kept = await env.ADDON_FILES.get(`${addon}/${key}`);
   if (!kept || Date.now() - kept.uploaded.getTime() > FILE_KEPT_FOR) {

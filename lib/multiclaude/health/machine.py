@@ -1,6 +1,7 @@
 """What the machine looks like now: CPU, memory, swap, disks and uptime, the programs using the most
-memory, whether the router and each person's assistant are running, and the apps hosted in Podman. The parsers take a /proc
-file's text, so the tests give them their own; the rest is read under paths.PROC."""
+memory, whether the router and each person's assistant are running, whether the plan's limits can be
+fetched, and the apps hosted in Podman. The parsers take a /proc file's text, so the tests give them
+their own; the rest is read under paths.PROC."""
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from multiclaude import asleep, config, jsonfile, paths, tmux
+from multiclaude.router import usage
 
 BYTES_PER_MB = 1024 * 1024
 KB_PER_MB = 1024
@@ -56,11 +58,22 @@ def sample(people, since=None):
             "top": top_memory(running), "hosted": hosted(running), "router": router_running(),
             "sessions": [session(person, running) for person in people],
             **({} if (heard := telegram_heard()) is None else {"telegram": heard}),
+            **({} if (fetching := plan_limits()) is None else {"plan_limits": fetching}),
             "ticks": list(ticks)}
 
 
 def read(name):
     return (paths.PROC / name).read_text()
+
+
+def plan_limits():
+    """How fetching the plan's limits goes (usage.plan_fetching), tried once more while it fails, so a
+    fetch that failed just before a quiet night isn't taken for a broken login."""
+    fetching = usage.plan_fetching()
+    if fetching and fetching["failing"]:
+        usage.refresh_plan()
+        fetching = usage.plan_fetching()
+    return fetching
 
 
 # --- CPU, memory and swap ---

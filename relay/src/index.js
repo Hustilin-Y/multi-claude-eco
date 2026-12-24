@@ -5,12 +5,14 @@
  * What comes for the VM is kept in a Durable Object until the VM has it. The router holds a
  * WebSocket to /queue: it gets "hello" and everything still kept, then each new envelope
  * ({envelope_id, type, payload}), and acknowledges each by its envelope_id. The control panel's page
- * is served from public/app; its requests are checked here (panel.js) and its taps queued. An
+ * is served from public/app; its requests are checked here (panel.js), its taps queued, and the pages
+ * its tabs show get init data of their own (/app/page-token). An
  * add-in's routes (ADDON_ROUTES) are mounted while env.ADDONS, set by `assistant relay deploy`,
  * names it.
  */
 import { alarm as chatAlarm, inRelay as chatInRelay, routes as chatRoutes } from "./chat.js";
-import { SNAPSHOT_MAX, STRANGER_TAPS, TAPS_PER_MINUTE, initDataOf, tapEnvelope, webAppUser } from "./panel.js";
+import { SNAPSHOT_MAX, STRANGER_TAPS, TAPS_PER_MINUTE, TAP_MAX, fieldsOf, initDataOf, pageData, postedText, tapEnvelope,
+  webAppUser } from "./panel.js";
 import { routes as ownTracksRoutes } from "./owntracks.js";
 import { routes as remindersRoutes } from "./reminders.js";
 import { routes as slackRoutes } from "./slack.js";
@@ -28,6 +30,7 @@ const CORE_ROUTES = [
   { path: "/queue", handle: toVm },
   { method: "POST", path: "/app/state", handle: panelState },
   { method: "POST", path: "/app/action", handle: panelTap },
+  { method: "POST", path: "/app/page-token", handle: panelPageData },
   { method: "PUT", path: /^\/panel\/(\d+)$/, handle: panelFromVm },  // a person's snapshot, by Telegram id
 ];
 
@@ -65,7 +68,7 @@ async function toVm(request, env) {
 async function panelState(request, env) {
   const user = await webAppUser(initDataOf(request.headers), env.TELEGRAM_WEBAPP_KEY);
   if (!user) return new Response("unsigned", { status: 401 });
-  const { after } = await request.json().catch(() => ({}));
+  const { after } = fieldsOf(await postedText(request, TAP_MAX));
   return relayObject(env).fetch(`https://relay/panel?user=${user.id}&after=${Number(after) || 0}`);
 }
 
@@ -73,11 +76,24 @@ async function panelTap(request, env) {
   const initData = initDataOf(request.headers);
   const user = await webAppUser(initData, env.TELEGRAM_WEBAPP_KEY);
   if (!user) return new Response("unsigned", { status: 401 });
-  const envelope = tapEnvelope(initData, await request.text());
+  const body = await postedText(request, TAP_MAX);
+  const envelope = body === null ? null : tapEnvelope(initData, body);
   if (!envelope) return new Response("not a tap", { status: 400 });
   const kept = await keepForVm(env, envelope, { who: `tap:${user.id}`, most: TAPS_PER_MINUTE, user: user.id });
   if (kept.status === 429) return slowDown();
   return new Response(null, { status: 202 });
+}
+
+/* {data}: init data for one of the tabs ({url}) the person's latest snapshot lists, for that page to
+ * get instead of the panel's own (panel.js, pageData). */
+async function panelPageData(request, env) {
+  const initData = initDataOf(request.headers);
+  const user = await webAppUser(initData, env.TELEGRAM_WEBAPP_KEY);
+  if (!user) return new Response("unsigned", { status: 401 });
+  const { url } = fieldsOf(await postedText(request, TAP_MAX));
+  const { snapshot } = await (await relayObject(env).fetch(`https://relay/panel?user=${user.id}`)).json();
+  if (!(snapshot?.tabs || []).some((tab) => tab.url === url)) return new Response("not one of your tabs", { status: 403 });
+  return Response.json({ data: await pageData(initData, url, env.TELEGRAM_WEBAPP_KEY) });
 }
 
 async function panelFromVm(request, env, [, user]) {

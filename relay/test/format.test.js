@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { duration, moment, money, outcomeOf, runFacts, size, tallyText } from "../public/app/format.js";
+import { duration, limitDetail, moment, money, outcomeOf, runFacts, size, tallyText } from "../public/app/format.js";
 import { setLang } from "../public/app/i18n.js";
 
 const NOW = Date.UTC(2026, 9, 13, 12, 0);  // Tue 13 Oct 2026, 15:00 in Athens
@@ -46,6 +46,13 @@ test("a moment further off says its day and date", () => {
   assert.equal(moment(at("2026-10-13T22:30:00Z"), ATHENS, NOW), "tomorrow 01:30");  // still the 13th in UTC
 });
 
+test("a plan limit says when it resets, nothing once that has passed, and how old it is while stale", () => {
+  const now = NOW / 1000;
+  assert.equal(limitDetail(now + 3 * 3600, null, now), "resets in 3 h 0 min");
+  assert.equal(limitDetail(now - 60, null, now), "");
+  assert.equal(limitDetail(now - 60, now - 31 * 24 * 3600, now), "as of 31 d 0 h ago");
+});
+
 test("a duration reads in minutes, hours and days", () => {
   assert.equal(duration(240), "4 min");
   assert.equal(duration(3 * 3600 + 600), "3 h 10 min");
@@ -79,10 +86,14 @@ test("in Russian and Ukrainian durations, sizes and days are theirs, with a deci
   assert.equal(size(1500), "1,5 ГБ");
   assert.equal(size(513.4), "513 МБ");
   assert.equal(moment(at("2026-10-12T18:00:00Z"), ATHENS, NOW), "вчера 21:00");
+  const now = NOW / 1000;
+  assert.equal(limitDetail(now + 3 * 3600, null, now), "сброс через 3 ч 0 мин");
+  assert.equal(limitDetail(now - 60, now - 31 * 24 * 3600, now), "обновлено 31 дн. 0 ч назад");
   const further = moment(at("2026-10-18T07:00:00Z"), ATHENS, NOW);
   assert.ok(further.includes("18") && further.endsWith(", 10:00") && !/Sun|Oct/.test(further), further);
   setLang("uk");
   assert.equal(duration(240), "4 хв");
   assert.equal(moment(at("2026-10-14T06:00:00Z"), ATHENS, NOW), "завтра 09:00");
+  assert.equal(limitDetail(now - 60, now - 31 * 24 * 3600, now), "оновлено 31 дн. 0 год тому");
   setLang("en");
 });

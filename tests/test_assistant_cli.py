@@ -1,5 +1,6 @@
 """Tests for the `assistant` CLI's setup, notify, job and addon, with a fake claude, systemctl, sudo
 and crontab and a fake Bot API."""
+import ast
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,28 @@ import pytest
 
 from conftest import ALICE_CHAT, BIN, BOB_CHAT, ISOLATED, FakeClaude, FakeProc, session_env
 
+ADD_IN_FOLDERS = (BIN.parent / "addons", BIN.parent / "lib" / "multiclaude" / "addons")
+
+
+def add_ins_of_the_repo():
+    """ALL, read from the add-ins package's source: these tests run the CLI on a copy of the checkout and
+    import nothing of the library."""
+    source = (ADD_IN_FOLDERS[1] / "__init__.py").read_text()
+    return next(set(ast.literal_eval(node.value)) for node in ast.parse(source).body
+                if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "ALL" for t in node.targets))
+
+
+REPOS_ADD_INS = add_ins_of_the_repo()
+
+
+def repos_own(folder, names):
+    """copytree's ignore: __pycache__, and add-ins installed beside the repo's own (kept out of git), so
+    every checkout tests the same add-ins."""
+    if Path(folder) not in ADD_IN_FOLDERS:
+        return {"__pycache__"} & set(names)
+    return {name for name in names
+            if name != "__init__.py" and Path(name).stem.replace("_", "-") not in REPOS_ADD_INS}
+
 
 class Home:
     """A temp $HOME with ~/assistant, one user and a fake claude first on the PATH."""
@@ -23,12 +46,12 @@ class Home:
         self.home = tmp_path / "home"
         self.root = self.home / "assistant"
         (self.root / "bin").mkdir(parents=True)
-        shutil.copytree(BIN.parent / "lib", self.root / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(BIN.parent / "lib", self.root / "lib", ignore=repos_own)
         for path in BIN.iterdir():
             if path.is_file():
                 shutil.copy2(path, self.root / "bin" / path.name)
         for folder in ("addons", "system", "templates"):
-            shutil.copytree(BIN.parent / folder, self.root / folder)
+            shutil.copytree(BIN.parent / folder, self.root / folder, ignore=repos_own)
         (self.root / "users.json").write_text(json.dumps(
             {"alice": {"telegram_id": ALICE_CHAT, "display": "Alice", "role": "owner"}}))
         (self.home / "workspaces" / "alice").mkdir(parents=True)
@@ -158,6 +181,15 @@ def test_notify_sends_to_the_owner_by_default(home):
     assert home.sent() == ["hello"]
 
 
+@pytest.mark.parametrize("args", [("notify", "--help"), ("notify", "--user", "alice", "-h"), ("job", "--help"),
+                                  ("stop", "--help"), ("backup", "--help")])
+def test_a_command_asked_for_help_prints_the_list_and_does_nothing(home, args):
+    r = home.run(*args)
+
+    assert r.returncode == 0 and "assistant notify" in r.stdout
+    assert home.sent() == [] and home.fake.calls == [] and home.system_calls() == []
+
+
 def test_notify_fails_when_telegram_does(home):
     home.api.fail["sendRichMessage"] = "Bad Request: chat not found"
     r = home.run("notify", "hello")
@@ -186,6 +218,58 @@ def test_a_job_sends_its_answer_and_records_its_cost(home):
     ledger = json.loads((home.home / ".claude" / "state" / "costs" / "job-s1.json").read_text())
     assert (ledger["name"], ledger["last"]) == ("alice", 0.02)
     assert "Rain at 5pm." in home.jobs_log()
+
+
+def test_a_jobs_answer_waits_for_a_pause_in_the_persons_talk(home):
+    """A job runs marked as one, so its tg calls, and the answer sent for it, wait (talking.py)."""
+    home.fake.on(["-p"], stdout=job_answer("Rain at 5pm."))
+    mark = home.root / "state" / "talking" / ALICE_CHAT
+    mark.parent.mkdir(parents=True)
+    almost = time.time() - (3 * 60 - 1.5)
+    mark.touch()
+    os.utime(mark, (almost, almost))
+    started = time.monotonic()
+
+    assert home.run("job", "--user", "alice", "check the weather").returncode == 0
+
+    assert time.monotonic() - started >= 1 and home.sent() == ["Rain at 5pm."]
+    assert home.fake.calls[0]["env"] == {"ASSISTANT_JOB": "1", "BASH_DEFAULT_TIMEOUT_MS": "1200000"}
+
+
+def test_a_job_that_cant_wait_sends_at_once(home):
+    home.fake.on(["-p"], stdout=job_answer("Leave by 9:35."))
+    mark = home.root / "state" / "talking" / ALICE_CHAT
+    mark.parent.mkdir(parents=True)
+    mark.touch()
+    started = time.monotonic()
+
+    home.run("job", "--user", "alice", "--now", "leave-now alert")
+
+    assert time.monotonic() - started < 30 and home.sent() == ["Leave by 9:35."]
+    assert home.fake.calls[0]["env"]["ASSISTANT_JOB"] == "now" and home.fake.calls[0]["stdin"] == "leave-now alert"
+
+
+def test_tell_leaves_a_message_for_the_router_to_type_into_the_assistant(home):
+    r = home.run("tell", "--user", "alice", "--from", "Email from Alice", "She sent this to your address.",
+                 typed="Compare the invoice\nwith the quote.")
+
+    assert r.returncode == 0, r.stderr
+    (waiting,) = (home.root / "state" / "told" / "alice").iterdir()
+    told = json.loads(waiting.read_text())
+    assert waiting.suffix == ".json" and abs(told.pop("at") - time.time()) < 60
+    assert told == {"from": "Email from Alice", "intro": "She sent this to your address.",
+                    "body": "Compare the invoice\nwith the quote."}
+
+
+@pytest.mark.parametrize("args, typed, error", [
+    (["--user", "alice", "--from", "Email", "intro"], " \n", "the message on stdin is empty"),
+    (["--user", "alice", "Email", "intro"], "hi", "usage: assistant tell"),
+    (["--user", "zed", "--from", "Email", "intro"], "hi", "unknown user 'zed'"),
+])
+def test_tell_refuses_a_message_it_cant_place(home, args, typed, error):
+    r = home.run("tell", *args, typed=typed)
+    assert r.returncode != 0 and error in r.stderr
+    assert not (home.root / "state" / "told").exists()
 
 
 def test_a_job_marks_its_folder_trusted_so_its_allowed_tools_count(home):
@@ -234,6 +318,23 @@ def test_a_job_with_nothing_to_say_sends_nothing(home):
     home.fake.on(["-p"], stdout=job_answer("NOTHING"))
     home.run("job", "--user", "alice", "anything new?")
     assert home.sent() == []
+
+
+@pytest.mark.parametrize("answer", [
+    "Today's plan and checklist are both sent, so there's nothing more to send.\n\nNOTHING",
+    "Nothing new.\n**NOTHING**\n",
+    "  NOTHING.  ",
+])
+def test_a_job_whose_answer_ends_on_nothing_sends_nothing(home, answer):
+    home.fake.on(["-p"], stdout=job_answer(answer))
+    home.run("job", "--user", "alice", "anything new?")
+    assert home.sent() == []
+
+
+def test_a_job_that_only_mentions_nothing_is_still_sent(home):
+    home.fake.on(["-p"], stdout=job_answer("You have NOTHING due today, enjoy."))
+    home.run("job", "--user", "alice", "anything new?")
+    assert home.sent() == ["You have NOTHING due today, enjoy."]
 
 
 def test_a_failed_job_says_so(home):
@@ -789,7 +890,7 @@ def test_addon_list_shows_each_add_in_off_with_what_it_does(home):
     out = home.run("addon", "list").stdout.splitlines()
 
     assert [line.split()[:2] for line in out] == [[name, "off"] for name in sorted(
-        ["backup", "chat", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri",
+        ["backup", "chat", "chat-tidy", "locations", "model-fallback", "quiet-hours", "reminders", "service-notify", "siri",
          "skill-notes", "slack", "stickers", "voice-notes"])]
     assert out[-1].endswith("off  Telegram voice notes are transcribed on the machine before the person's assistant gets them, "
                             "and so are voice clips recorded in Slack while the slack add-in is on too.")
@@ -1081,9 +1182,13 @@ def test_code_mode_is_on_only_for_a_person_whose_entry_asks_for_it(tmp_path):
 
 
 FAKE_NPX_R2 = """#!/bin/sh
-# wrangler with an R2 account: every call logged; "r2 bucket list" lists what "r2 bucket create" made,
-# "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the config it was given
+# wrangler with an R2 account (without one while no-r2 exists): every call logged; "r2 bucket list" lists
+# what "r2 bucket create" made, "lifecycle list" what "lifecycle add" added; deploy keeps a copy of the
+# config it was given
 echo "$*" >> "$FAKE_CLAUDE_DIR/npx.log"
+case "$*" in
+  *" r2 "*) if [ -f "$FAKE_CLAUDE_DIR/no-r2" ]; then echo "Please enable R2 through the Cloudflare Dashboard. [code: 10042]" >&2; exit 1; fi ;;
+esac
 case "$*" in
   *"r2 bucket list"*) cat "$FAKE_CLAUDE_DIR/buckets" 2>/dev/null ;;
   *"r2 bucket create "*) echo "name:           ${*##* }" >> "$FAKE_CLAUDE_DIR/buckets" ;;
@@ -1129,7 +1234,22 @@ def test_relay_deploy_makes_the_file_bucket_first_and_only_once(home):
     first_deploy = next(i for i, c in enumerate(calls) if c.startswith("deploy"))
     assert calls.index("r2 bucket create addon-files") < first_deploy
     deployed = (home.fake.home / "deployed.toml").read_text()
+    assert deployed.count("[[r2_buckets]]") == 1
     assert 'binding = "ADDON_FILES"' in deployed and 'bucket_name = "addon-files"' in deployed
+
+
+def test_relay_deploy_without_r2_goes_up_without_the_file_bucket_and_says_so_once(home):
+    """R2 needs a payment method even on Cloudflare's free plan: without it the chat's relay deploys all
+    the same, binding no bucket, and the owner hears what the files need."""
+    _r2_home(home, ["chat"])
+    (home.fake.home / "no-r2").touch()
+
+    r = home.run("relay", "deploy")
+
+    assert r.returncode == 0, r.stderr
+    assert any(c.startswith("deploy") for c in _npx_calls(home))
+    assert "r2_buckets" not in (home.fake.home / "deployed.toml").read_text()
+    assert (r.stdout + r.stderr).count("Chat: this Cloudflare account has no R2") == 1
 
 
 def test_relay_deploy_without_the_chat_binds_no_bucket(home):

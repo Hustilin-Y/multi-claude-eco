@@ -7,10 +7,11 @@ ACCESS="$TELEGRAM_DIR/access.json"
 export LC_ALL=C.UTF-8
 
 JOB_TIMEOUT=3600  # seconds; a scheduled job still running after this is stopped
+JOB_BASH_TIMEOUT_MS=1200000  # a job's tg may wait 15 minutes for a pause in the person's talk (talking.py)
 RUNS_KEPT=200     # each person's latest job runs kept for the control panel's Activity
 PREVIEW_MAX=300   # characters of a run's answer kept with it
 TG_HELD=75        # tg's exit code when Telegram was out of reach and it holds the message to send later
-JOB_PROMPT='You are running as a scheduled job, not a live chat. Your final response is sent to the user on Telegram verbatim, so make it the message itself: no preamble, in Markdown as described under "Formatting" in your instructions. To send files as well, use `tg send --file PATH`. If there is nothing worth telling the user, respond with exactly NOTHING.'
+JOB_PROMPT='You are running as a scheduled job, not a live chat. Your final response is sent to the user on Telegram verbatim, so make it the message itself: no preamble, in Markdown as described under "Formatting" in your instructions. To send files as well, use `tg send --file PATH`. If there is nothing worth telling the user, respond with exactly NOTHING. Messages you send with tg wait for a pause in the conversation between the user and their live assistant (at most 15 minutes) before they go out, so give tg no short timeout. Only for what cannot wait, such as an alert to leave now, add --now (tg send --now, tg ask --now).'
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -75,6 +76,7 @@ cmd_install() {
   install_rules
   install_telegram_plugin
   install_services
+  install_needrestart_config
   install_shared_sync
   install_health_samples
   echo "Installed for $(id -un). Next: assistant setup"
@@ -190,6 +192,13 @@ install_services() {
   done
   sudo systemctl daemon-reload
   sudo systemctl enable assistant-watcher >/dev/null 2>&1
+}
+
+# needrestart restarted the bot's services after library updates in the middle of people's work; the
+# router restarts them itself once everyone is idle (ARCHITECTURE.md, "It moves the bot onto…").
+install_needrestart_config() {
+  [ -d /etc/needrestart/conf.d ] || return 0
+  sudo install -m 644 "$ROOT/system/needrestart.conf" /etc/needrestart/conf.d/assistant.conf
 }
 
 # Every 10 minutes, `assistant shared sync` moves what every person has into ~/.claude (README).
@@ -448,7 +457,7 @@ job_title() {
 }
 
 cmd_job() {
-  local user prompt ws id title started output answer outcome status=0 sending=0 preview="" cost=""
+  local user prompt ws id title started output answer outcome status=0 sending=0 preview="" cost="" job_mark=1
   local -a claude_options=()
   user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
   # The job's own limits, each one of Claude Code's flags:
@@ -456,8 +465,10 @@ cmd_job() {
   #     it wasn't given (a job that only reads and takes notes, say);
   #   --deny: never these tools, MCP ones included (sending mail, printing…);
   #   --model: this model rather than the person's saved one (a cheaper one for frequent jobs).
+  # --now: its messages go at once, not after a pause in the person's talk (talking.py).
   while true; do
     case "${1:-}" in
+      --now) job_mark=now; shift ;;
       --tools) claude_options+=(--tools "${2:-}" --strict-mcp-config); shift 2 ;;
       --deny) claude_options+=(--disallowedTools "${2:-}"); shift 2 ;;
       --model) claude_options+=(--model "${2:-}"); shift 2 ;;
@@ -465,7 +476,7 @@ cmd_job() {
     esac
   done
   prompt="$*"
-  [ -n "$prompt" ] || die 'usage: assistant job [--user <name>] [--tools <tools>] [--deny <tools>] [--model <model>] "<instructions>"'
+  [ -n "$prompt" ] || die 'usage: assistant job [--user <name>] [--now] [--tools <tools>] [--deny <tools>] [--model <model>] "<instructions>"'
   # A job runs claude as this Linux user, with tg: never for a person whose session runs as another one.
   [ -z "$(user_isolated "$user" linux_user)" ] || die "no jobs for $user: their session runs as another Linux user"
   ws=$(user_workspace "$user")
@@ -486,9 +497,9 @@ cmd_job() {
   # Jobs run in the user's workspace (their CLAUDE.md and memory). They must not
   # load the Telegram plugin: a second copy would take over the live bot, and a
   # failed one makes Claude skip the plugin at the next start. The prompt goes in
-  # on stdin, so one starting with "-" isn't taken for an option. ASSISTANT_JOB tells tg's add-ins
-  # that what it sends is a job's, not the live conversation's (the chat add-in leaves it out).
-  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" ASSISTANT_JOB=1 \
+  # on stdin, so one starting with "-" isn't taken for an option.
+  output=$(cd "$ws" && printf '%s' "$prompt" | TG_CHAT_ID="$id" ASSISTANT_USER="$user" ASSISTANT_JOB="$job_mark" \
+             BASH_DEFAULT_TIMEOUT_MS="$JOB_BASH_TIMEOUT_MS" BASH_MAX_TIMEOUT_MS="$JOB_BASH_TIMEOUT_MS" \
              timeout "$JOB_TIMEOUT" claude -p --output-format json \
              --settings "$TELEGRAM_PLUGIN_OFF" \
              --permission-mode auto --permission-prompts none --no-session-persistence \
@@ -505,13 +516,15 @@ cmd_job() {
   if [ "$status" -ne 0 ]; then
     outcome=failed preview=$(failure_reason "$status" "$answer")
     answer="Scheduled job failed: $title (details in ~/assistant/logs/jobs.err)"
-  elif [ -z "$answer" ] || [ "$answer" = "NOTHING" ]; then
+  elif [ -z "$answer" ] || [ "$(last_line_bare "$answer")" = "NOTHING" ]; then
+    # Ending on a line of its own that is NOTHING counts too: a model sometimes explains itself first
+    # ("Both are already sent.\n\nNOTHING"), and that note isn't meant for the person. jobs.log keeps it.
     outcome=nothing
   else
     outcome=sent preview=$answer
   fi
   printf '=== %s | %s | %s\n%s\n\n' "$(date -Is)" "$user" "$prompt" "$answer" >> "$ROOT/logs/jobs.log"
-  if [ "$outcome" != nothing ] && ! printf '%s' "$answer" | cmd_notify --user "$user"; then
+  if [ "$outcome" != nothing ] && ! printf '%s' "$answer" | ASSISTANT_JOB="$job_mark" cmd_notify --user "$user"; then
     sending=1
     [ "$outcome" = failed ] || outcome=failed preview="Couldn't send it on Telegram: $answer"
   fi
@@ -521,6 +534,11 @@ cmd_job() {
 
 # Why a job failed, for its run's record: Claude Code's own error (its JSON result's text), else
 # how it ended.
+# The last non-blank line of a job's answer, without spaces or Markdown marks (*, _, `) or a full stop.
+last_line_bare() {
+  printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }' | tr -d ' \t\r*_`.'
+}
+
 failure_reason() {
   local status=$1 said=$2
   if [ -n "$said" ]; then printf '%s' "$said"
@@ -608,11 +626,12 @@ cmd_cron() {
 # The relay (relay/): a Cloudflare Worker that serves the control panel's page, holds its taps while
 # the machine is offline, and takes in what the add-ins that are on bring (their routes in
 # relay/src). Deploy it with the token in state/cloudflare.json, set its secrets, have each add-in
-# that is on do its own part (addons/<name>/relay-deploy), and point the router at it
-# (state/relay.json).
+# that is on do its own part before and after the upload (addons/<name>/relay-predeploy and
+# relay-deploy), and point the router at it (state/relay.json).
 WRANGLER=wrangler@4.149.0
 RELAY_WORKER=assistant-relay
 RELAY_SETTINGS="$ROOT/state/relay.json"
+RELAY_DEPLOY_CONFIG="$ROOT/relay/wrangler.deploy.toml"  # wrangler.toml, plus what the add-ins' relay-predeploy bind
 
 cmd_relay() {
   case "${1:-}" in
@@ -638,12 +657,13 @@ relay_deploy() {
   (
     cd "$ROOT/relay" || exit 1
     CLOUDFLARE_API_TOKEN=$(jq -r .api_token "$cf"); export CLOUDFLARE_API_TOKEN
-    export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host
+    export CLOUDFLARE_ACCOUNT_ID=$account WRANGLER RELAY_HOST=$host RELAY_DEPLOY_CONFIG
     relay_addon_files || exit 1
+    cp wrangler.toml "$RELAY_DEPLOY_CONFIG" || exit 1
     run_addon_hooks relay-predeploy || exit 1  # what the deploy needs in place first (the chat's file bucket)
-    npx --yes "$WRANGLER" deploy --config wrangler.deploy.toml "${vars[@]}" || exit 1
-    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN --config wrangler.deploy.toml || exit 1
-    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY --config wrangler.deploy.toml || exit 1
+    npx --yes "$WRANGLER" deploy --config "$RELAY_DEPLOY_CONFIG" "${vars[@]}" || exit 1
+    jq -r .relay_token "$RELAY_SETTINGS" | npx --yes "$WRANGLER" secret put RELAY_TOKEN --config "$RELAY_DEPLOY_CONFIG" || exit 1
+    printf '%s' "$key" | npx --yes "$WRANGLER" secret put TELEGRAM_WEBAPP_KEY --config "$RELAY_DEPLOY_CONFIG" || exit 1
     run_addon_hooks relay-deploy
   ) || die "deploying the relay failed"
   update_json "$RELAY_SETTINGS" --arg u "wss://$host/queue" '.relay_url = $u'
@@ -658,14 +678,6 @@ relay_deploy() {
 relay_addon_files() {
   local served="$ROOT/relay/public/app/addons" name
   rm -rf "$served"
-  # The Worker's config for this deploy: wrangler.toml plus each add-in's relay-wrangler.toml (a
-  # binding only that add-in needs, such as the chat's file bucket), so an add-in that's off binds nothing.
-  cp "$ROOT/relay/wrangler.toml" "$ROOT/relay/wrangler.deploy.toml" || return 1
-  for name in $(enabled_addons); do
-    [ -f "$ROOT/addons/$name/relay-wrangler.toml" ] || continue
-    printf '\n' >> "$ROOT/relay/wrangler.deploy.toml"
-    cat "$ROOT/addons/$name/relay-wrangler.toml" >> "$ROOT/relay/wrangler.deploy.toml" || return 1
-  done
   for name in $(enabled_addons); do
     [ -d "$ROOT/addons/$name/relay-public" ] || continue
     mkdir -p "$served/$name" && cp -R "$ROOT/addons/$name/relay-public/." "$served/$name/" || return 1
@@ -717,16 +729,17 @@ cmd_addon() {
 # The add-ins config.json turns on, one per line.
 enabled_addons() {
   local dir
-  for dir in "$ROOT"/addons/*/; do
-    dir=${dir%/}
+  for dir in "$ROOT"/addons/*; do
+    [ -d "$dir" ] || continue
     if addon_on "${dir##*/}"; then echo "${dir##*/}"; fi
   done
 }
 
 addon_list() {
   local dir name state
-  for dir in "$ROOT"/addons/*/; do
-    dir=${dir%/} name=${dir##*/} state=off
+  for dir in "$ROOT"/addons/*; do
+    [ -d "$dir" ] || continue
+    name=${dir##*/} state=off
     if addon_on "$name"; then state=on; fi
     printf '%-15s %-4s %s\n' "$name" "$state" "$(readme_summary "$dir/README.md")"
   done
@@ -806,6 +819,27 @@ restart_router() {
   sudo systemctl restart assistant-watcher && echo "Restarted the router."
 }
 
+# A program hands that person's assistant a message (an e-mail they sent to its address, say), which the
+# router types in like one of theirs, under a header saying where it comes from (router/told.py).
+cmd_tell() {
+  local user source intro body
+  user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
+  [ "${1:-}" = "--from" ] && [ $# -eq 3 ] && [ -n "$2" ] && [ -n "$3" ] \
+    || die 'usage: assistant tell [--user <name>] --from "<where it comes from>" "<what it is>" < message'
+  source=$2 intro=$3
+  [ -n "$(user_field "$user" telegram_id)" ] || die "unknown user '$user' (see $USERS)"
+  body=$(cat)
+  [ -n "${body//[[:space:]]/}" ] || die "the message on stdin is empty"
+  mkdir -p "$ROOT/state/told/$user"
+  local name; name="$ROOT/state/told/$user/$(date +%s%N)"
+  # Written aside and renamed, so the router never reads half a message.
+  printf '%s' "$body" | python3 -I -c 'import json, sys, time
+json.dump({"from": sys.argv[1], "intro": sys.argv[2], "body": sys.stdin.read(), "at": time.time()}, sys.stdout)' \
+    "$source" "$intro" > "$name.tmp"
+  mv "$name.tmp" "$name.json"
+  echo "The router types it into $user's assistant once it's free."
+}
+
 cmd_notify() {
   local user text id
   user=$(pick_user "$@"); [ "${1:-}" = "--user" ] && shift 2
@@ -822,6 +856,8 @@ cmd_notify() {
 
 cmd_help() {
   cat <<'EOF'
+assistant help                  Show this list, as --help after any command does instead of
+                                running it
 assistant install               Set this machine up for the user running it: commands,
                                 Claude Code settings, the Telegram plugin (unless the router
                                 polls Telegram itself), the services
@@ -843,9 +879,10 @@ assistant start-users           Start any user assistant that isn't running, unl
 assistant wake <name>           Start a user's assistant that was put to sleep while idle
                                 ("hibernate_after_minutes" in config.json), as their next
                                 message does
-assistant job [--user <name>] [--tools <tools>] [--deny <tools>] [--model <model>] "<task>"
+assistant job [--user <name>] [--now] [--tools <tools>] [--deny <tools>] [--model <model>] "<task>"
                                 Run a one-shot task in that user's workspace and send them
                                 the result (used by cron; default user: the owner); with
+                                --now, its messages don't wait for a pause in the chat; with
                                 --tools, only those built-in tools and no MCP servers; with
                                 --deny, never those tools; with --model, that model
 assistant reload-plugins [--user <name>]
@@ -856,6 +893,10 @@ assistant background [--user <name>] <pid> "<what>"
                                 (default: the assistant running it), so their /stop ends it too
 assistant notify [--user <name>] "<msg>"
                                 Send a Telegram message to one user (default: the owner)
+assistant tell [--user <name>] --from "<source>" "<what it is>" < message
+                                Hand that user's assistant a message from a program (an e-mail
+                                to its address, say): the router types it in, headed
+                                "[<source> · <time>] <what it is>"
 assistant cron add [--user <name>] "<purpose>" "<cron line>"...
                                 Add a job of that user's (default: the assistant running it,
                                 else the owner) to the shared crontab, under its
@@ -885,6 +926,14 @@ EOF
   addon_commands_help
 }
 
+# Whether a command is only asked how it's used: --help or -h comes first after it, or after its --user NAME.
+asks_for_help() {
+  if [ "${2:-}" = "--user" ] && [ $# -gt 3 ]; then shift 2; fi
+  case "${2:-}" in -h|--help) return 0 ;; *) return 1 ;; esac
+}
+
+if asks_for_help "$@"; then cmd_help; exit 0; fi
+
 case "${1:-help}" in
   install) cmd_install ;;
   setup)   cmd_setup ;;
@@ -898,6 +947,7 @@ case "${1:-help}" in
   start|stop|restart) sudo systemctl "$1" assistant ;;
   job)     shift; cmd_job "$@" ;;
   notify)  shift; cmd_notify "$@" ;;
+  tell)    shift; cmd_tell "$@" ;;
   reload-plugins) shift; cmd_reload_plugins "$@" ;;
   background) shift; cmd_background "$@" ;;
   cron)    shift; cmd_cron "$@" ;;
