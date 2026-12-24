@@ -348,7 +348,7 @@ def test_a_message_telegram_cant_be_reached_for_is_held_and_goes_out_first_next_
 def test_add_ins_hear_later_of_a_held_message_but_not_of_a_jobs(tg):
     offline = {"TG_API_BASE": nowhere(), "TG_CONNECT_WITHIN": "1", "ASSISTANT_USER": "alice"}
     tg("send", "live", env=offline, check=False)
-    tg("send", "a job's", env={**offline, "ASSISTANT_JOB": "1"}, check=False)
+    tg("send", "--now", "a job's", env={**offline, "ASSISTANT_JOB": "1"}, check=False)
 
     live, job = (json.loads(path.read_text()) for path in sorted((tg.root / "state" / "outbox" / CHAT).glob("*.json")))
     assert live["told"]["sender"] == "alice" and live["told"]["record"]["markdown"] == "live"
