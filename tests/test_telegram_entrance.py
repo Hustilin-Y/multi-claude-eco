@@ -4,6 +4,7 @@ passed on (router/updates.py, router/rich.py), and the polling (router/telegram_
 The Bot API is a recorder; nothing here reaches Telegram."""
 import calendar
 import json
+import os
 import time
 from pathlib import Path
 
@@ -367,6 +368,26 @@ def test_a_photo_that_cannot_be_fetched_still_arrives_as_a_message(r):
 
     (msg,) = found.waiting()
     assert msg.text == "(photo)" and "image_path" not in msg.attrs
+    assert "file_id: P (photo)" in r.messages.body(msg)  # so the assistant can still fetch it
+
+
+def test_photos_kept_for_the_assistants_go_after_three_months(r):
+    inbox, now = r.entrance.INBOX, time.time()
+    inbox.mkdir(parents=True)
+    old, new, other = inbox / "1700000000000-u1.jpg", inbox / "1790000000000-u2.jpg", inbox / "notes.txt"
+    for path, days in ((old, 91), (new, 89), (other, 400)):
+        path.write_text("x")
+        os.utime(path, (now - days * 86400,) * 2)
+    found = entrance(r)
+
+    found.tick(now)
+
+    assert sorted(p.name for p in inbox.iterdir()) == [new.name, other.name]
+    os.utime(new, (now - 91 * 86400,) * 2)
+    found.tick(now + 60)
+    assert new.exists()  # looked at once a day
+    found.tick(now + r.entrance.INBOX_EVERY + 1)
+    assert not new.exists()
 
 
 def test_a_reply_carries_the_message_it_answers_and_the_part_quoted(r):

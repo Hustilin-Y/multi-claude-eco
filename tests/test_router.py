@@ -2401,6 +2401,14 @@ def test_the_safeguards_question_is_read_with_the_cursor_on_its_last_option(r):
     assert r.claude_ui.safeguard_dialog(screen).cursor == 3
 
 
+def test_a_failed_stay_leaves_approvals_to_be_checked(r, desk, flagged, monkeypatch):
+    # The cursor never reaches Stay: the worker goes on to look for an approval dialog.
+    monkeypatch.setattr(flagged.alice.pane, "screen", lambda: captured("safeguard-dialog.txt"))
+
+    assert r.work.safeguards.check(flagged.alice) is False
+    assert "Enter" not in [args[-1] for args, _ in r.keystrokes]
+
+
 def test_without_the_question_nothing_is_pressed(r, desk, dialog_on_screen):
     assert r.work.safeguards.check(dialog_on_screen.alice) is False and r.keystrokes == []
 

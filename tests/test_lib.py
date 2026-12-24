@@ -1,6 +1,7 @@
 """Tests for the shared library in lib/multiclaude."""
 import json
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -359,3 +360,25 @@ def test_a_revoked_key_is_forgotten(lib, tmp_path):
     assert ring.has_key("alice") and ring.revoke("alice")
     assert not ring.has_key("alice") and ring.owner(keyring.digest(key)) is None
     assert ring.owner("") is None and ring.owner(None) is None
+
+
+def test_two_threads_writing_one_file_never_lose_a_write_or_mix_them(lib, tmp_path):
+    from multiclaude import jsonfile
+    path, failed = tmp_path / "state.json", []
+
+    def write(mark):
+        for _ in range(200):
+            try:
+                jsonfile.write_json(path, {"mark": mark, "pad": mark * 3000})
+                kept = json.loads(path.read_text())
+                assert kept["pad"] == kept["mark"] * 3000
+            except Exception as e:
+                failed.append(repr(e))
+
+    threads = [threading.Thread(target=write, args=(mark,)) for mark in "ab"]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert failed == [] and [p.name for p in tmp_path.glob(".state.json*")] == []
