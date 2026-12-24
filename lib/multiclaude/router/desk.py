@@ -14,7 +14,7 @@ from multiclaude import addons, background, bot, config, jsonfile, paths, telegr
 from multiclaude import users as registry
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import (about, asks, conversations, hibernate, limits, mcp_login, panel, plugins, poller, recovery,
+from multiclaude.router import (about, asks, conversations, hibernate, kept_queue, limits, mcp_login, panel, plugins, poller, recovery,
                                 relay_entrance, switching, telegram_entrance, usage, work)
 from multiclaude.router import inbound as messages
 from multiclaude.router.session import Session
@@ -126,11 +126,41 @@ class Desk:
                 log(f"user {name} (Telegram {u.chat_id}): {self.users[name].tail.dir}")
             session = self.users[name]
             session.display, session.entry = u.display, u.entry
+            if known is None:
+                self.restore_queue(session)
         for name in set(self.users) - set(found):
             self.workers.pop(name).stop()
             del self.users[name]
         owner = registry.owner(found)
         self.owner = owner.name if owner else None
+
+    def restore_queue(self, session):
+        """Queue again the messages a router before this one had not typed in yet (kept_queue.py). Those queued
+        longer than RESUME_WITHIN ago aren't typed in late: the person hears about them instead."""
+        now, late = time.time(), []
+        session.restoring = True
+        try:
+            for kept in kept_queue.load(session.name, session.chat_id):
+                if now - kept["at"] > RESUME_WITHIN:
+                    late.append(kept["at"])
+                else:
+                    survive(f"queueing a message kept for {session.name} again", self.queue_again, session, kept, now)
+        finally:
+            session.restoring = False
+            session.kept = None  # whatever is in the file, write what waits now
+            session.keep_queue()
+        if late:
+            log(f"{session.name}: {len(late)} message(s) kept from before are too old to type in")
+            telegram.later(session.say, kept_queue.not_taken(session.chat_id, late))
+
+    def queue_again(self, session, kept, now):
+        if "inbound" in kept:
+            msg = kept_queue.inbound(kept["inbound"])
+            self.first_time(msg)  # Telegram may bring it again, if the router stopped before saving how far it was
+            self.deliver(session, msg, now)
+        else:
+            session.queue_message(work.Deliver(now, kept["header"], kept["body"], kept["msg_id"]), now)
+        session.queue[-1].queued = kept["at"]
 
     def start_worker(self, session):
         if session.name in self.workers:
@@ -162,6 +192,7 @@ class Desk:
             self.telegram_in.tick(now)
         for envelope in self.relay.waiting() if self.relay else []:
             survive("routing from the relay", self.relay_inbound, envelope)
+            self.relay.done(envelope)
         survive("taking reload requests", plugins.take_reload_requests, self.users, now)
         for user in list(self.users.values()):
             survive(f"{user.name}'s assistant", self.tend, user, now)

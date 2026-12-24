@@ -53,7 +53,11 @@ class Deliver(Work):
     body: str = ""
     msg_id: str = ""
     sent: inbound.Inbound | None = None  # the person's own message, which goes in with those sent with it
+    queued: float = 0.0  # when it was first queued, also by a router since restarted (kept_queue.py)
     waits_for_idle = False
+
+    def __post_init__(self):
+        self.queued = self.queued or self.since
 
     def run(self, user, now):
         """Type it in, together with the person's own messages queued right behind it, once
@@ -78,6 +82,7 @@ class Deliver(Work):
                          "run `assistant status` on the VM.")
             return False
         del user.queue[:len(batch)]
+        user.keep_queue()  # at once: typed in, they mustn't come again after a restart
         user.turn.delivered(now)
         return True
 
@@ -519,7 +524,13 @@ class Worker:
 
     def step(self, now):
         """Act on /stop and /restart, watch for an approval dialog while the assistant works, then
-        work through the queue, which waits while a dialog is open."""
+        work through the queue, which waits while a dialog is open, and keep what still waits."""
+        try:
+            self.act(now)
+        finally:
+            self.session.keep_queue()
+
+    def act(self, now):
         session = self.session
         if session.stop_requested:
             session.stop_requested = False

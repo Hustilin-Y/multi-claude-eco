@@ -10,7 +10,7 @@ import time
 from multiclaude import asleep, background, bot, jsonfile, paths, tmux
 from multiclaude.channels import TelegramChat
 from multiclaude.log import log
-from multiclaude.router import claude_ui, recovery, resume
+from multiclaude.router import claude_ui, kept_queue, recovery, resume
 from multiclaude.router.transcript import CLEAR_MARKER, INTERRUPTED_MARKER, Tail
 from multiclaude.router.turn import STALE_AFTER, Turn, turn_event
 
@@ -57,6 +57,9 @@ class Session:
         self.tail = Tail(project_dir)
         self.turn = Turn(name)
         self.queue = []                # work for this session, in arrival order (router/work.py)
+        self.kept = []                 # its messages as last kept beyond a restart (keep_queue)
+        self.keeps = threading.Lock()
+        self.restoring = False         # while what a router before this one kept is queued again
         self.wake = threading.Event()  # set when work arrives, so its worker starts on it right away
         self.typing = None             # the background sendChatAction call, if one is still running
         self.last_typing = 0.0
@@ -122,6 +125,17 @@ class Session:
         """Queue a message to type in (a work.Deliver), and expect the turn that answers it (Turn.expect)."""
         self.enqueue(deliver)
         self.turn.expect(now)
+        self.keep_queue()
+
+    def keep_queue(self):
+        """Keep the messages still waiting beyond a restart of the router, when they changed (kept_queue.py)."""
+        if self.chat_id is None or self.restoring:
+            return
+        with self.keeps:
+            waiting = [kept_queue.entry(work) for work in list(self.queue) if hasattr(work, "queued")]
+            waiting = [kept for kept in waiting if kept]
+            if waiting != self.kept and kept_queue.save(self.name, self.chat_id, waiting):
+                self.kept = waiting
 
     # --- the claude process ---
 

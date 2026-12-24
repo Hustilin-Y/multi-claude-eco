@@ -219,6 +219,18 @@ def test_words_spoken_to_siri_come_from_the_relay_shown_in_the_chat_and_queued(r
     assert desk.users["alice"].turn.busy
 
 
+def test_a_slow_telegram_does_not_hold_up_the_loop_for_siri(r, desk, siri_on, monkeypatch):
+    key_hash = siri_on.voice.digest(siri_on.voice.new_key("alice"))
+    behind = []
+    monkeypatch.setattr(desk, "background", lambda what, fn, *args: behind.append((fn, args)))
+    desk.relay_inbound({"type": "voice", "payload": {"id": "0badcafe", "key_hash": key_hash, "text": "hi", "said": 1}})
+    assert r.api_calls == [] and desk.users["alice"].queue == []
+
+    for fn, args in behind:
+        fn(*args)
+    assert [item.body for item in desk.users["alice"].queue] == ["hi"]
+
+
 def test_siri_words_for_someone_not_set_up_go_nowhere(r, desk, siri_on):
     assert siri_on.hear(None, "hello", "0badcafe", 1791499800) is False
     assert r.api_calls == []

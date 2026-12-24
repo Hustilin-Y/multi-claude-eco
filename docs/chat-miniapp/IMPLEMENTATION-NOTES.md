@@ -28,7 +28,7 @@ Written with the P0 implementation (add-in `chat`, F1–F11 and their plumbing),
 
 ## Not done in P0, though the spec or AC mention it
 
-- **Messages held while Telegram can't be reached** (`tg` exits 75) aren't in the outbox: they go out later from the held-message queue, outside `tg`'s command. They reach the DM but not the Mini App. A `tg_sent` call in `telegram.Outbox.send_held` would fix it; it needs the sender's name, which the held message doesn't keep.
+- **Messages held while Telegram can't be reached** (`tg` exits 75) weren't in the outbox (done on 24 Dec 2026: `telegram.Outbox` calls `tg_sent` when a held message goes out): they go out later from the held-message queue, outside `tg`'s command. They reach the DM but not the Mini App. A `tg_sent` call in `telegram.Outbox.send_held` would fix it; it needs the sender's name, which the held message doesn't keep.
 - **`tg ask` buttons and checklists** show as inert chips with "Answer in Telegram" (F13 is P1). Copy buttons (`--copy`) work.
 - **The debug sheet (R12)** is a ⏱ button for the owner with send→queued and entry→shown times of the last 50 events; nothing is sent anywhere.
 - **`assets/architecture.svg`** doesn't show the chat; ARCHITECTURE.md and README.md do.

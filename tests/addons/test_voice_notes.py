@@ -55,6 +55,16 @@ def test_a_voice_note_is_typed_as_its_transcript_and_shown_in_the_chat(r, desk, 
     assert alice.queue == []
 
 
+def test_a_voice_note_still_waiting_is_transcribed_after_a_restart(r, desk, notes, monkeypatch):
+    desk.inbound(channel("(voice message)", **VOICE_NOTE))
+
+    again = r.desk.Desk()
+    again.load_users()
+
+    (item,) = again.users["alice"].queue
+    assert isinstance(item, notes.DeliverVoiceNote) and item.inbound.attrs["attachment_file_id"] == "VOICE1"
+
+
 def test_a_forwarded_voice_note_is_not_the_persons_own_request(r, desk, notes, monkeypatch):
     alice = desk.users["alice"]
     hears(notes, monkeypatch)

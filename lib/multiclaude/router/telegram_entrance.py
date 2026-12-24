@@ -4,7 +4,9 @@ config.json, in place of the front desk, a Claude Code session that hosts the Te
 long-polls getUpdates and does what the patched plugin does: it keeps strangers out and hands out
 pairing codes (access.py), answers /start and /status and a stranger's /help, fetches photos,
 and queues everything else for the loop as the Inbound the plugin would have passed on
-(updates.py). Telegram keeps what was sent while nothing polled, so a restart loses nothing.
+(updates.py). Telegram keeps what was sent while nothing polled, and is asked for more, which has it forget
+what came before, only once the loop has routed that, so a restart loses nothing. After over an hour down
+(RESUME_WITHIN) older messages aren't delivered late: their senders hear that they weren't taken.
 
 state/telegram-updates.json holds {"offset": the next update to ask for, "saved": when, "heard": when
 Telegram last answered}. The router's loop saves it once it has routed what came, and at least once a
@@ -23,7 +25,7 @@ import traceback
 
 from multiclaude import access, addons, bot, jsonfile, paths, telegram
 from multiclaude.log import log
-from multiclaude.router import poller, updates
+from multiclaude.router import kept_queue, poller, updates
 
 STATE = paths.STATE / "telegram-updates.json"
 LOCK = paths.STATE / "telegram-updates.lock"
@@ -34,6 +36,8 @@ INBOX_PHOTO_RE = re.compile(r"\d{13}-\S+")  # "<ms>-<Telegram's id>.jpg", as the
 LONG_POLL = 25            # seconds Telegram holds a getUpdates with nothing to give
 HEARTBEAT = 60            # the state is saved at least this often
 RESUME_WITHIN = 60 * 60   # after the router was down longer, what was sent meanwhile is skipped rather than delivered late
+SKIPPED_AT_MOST = 50      # batches of 100 updates looked through for whose messages are let go
+ROUTED_WITHIN = 10        # seconds the thread waits for the loop to route what came, before asking for more
 RETRY_FIRST, RETRY_MAX = 1, 15  # seconds between attempts while Telegram can't be polled, growing
 LOCK_RETRY = 30
 APPROVALS_EVERY = 2       # how often to look for people `assistant pair` approved
@@ -90,6 +94,12 @@ def plugin_polling():
         return False
 
 
+def sent_at(update):
+    """When an update's message or reaction was sent (an edit: when it was edited), 0 for a tap, which doesn't say."""
+    message = update.get("edited_message") or update.get("message") or update.get("message_reaction") or {}
+    return message.get("edit_date") or message.get("date") or 0
+
+
 def forget_old_photos(now):
     """Delete the photos kept in INBOX for over INBOX_KEPT."""
     try:
@@ -115,6 +125,8 @@ class TelegramEntrance:
         self.offset, saved, heard = saved_state()
         # After the router was down long, what Telegram kept is skipped. A first start has nothing saved and takes it all.
         self.skip_kept = saved is not None and time.time() - saved > RESUME_WITHIN
+        self.routed = threading.Event()  # the loop has routed, and saved, all that came
+        self.routed.set()
         self.taken = self.offset    # how far the loop has taken what came, saved once it has routed that
         self.heard = heard or 0.0   # when Telegram last answered a getUpdates
         self.saved = (self.offset, 0.0)  # what was last written to STATE, and when
@@ -146,6 +158,7 @@ class TelegramEntrance:
     def poll_on(self):
         wait = RETRY_FIRST
         while True:
+            self.routed.wait(ROUTED_WITHIN)
             try:
                 self.poll()
                 wait = RETRY_FIRST
@@ -210,6 +223,7 @@ class TelegramEntrance:
                 log(f"taking update {update.get('update_id')} failed:\n{traceback.format_exc().rstrip()}")
             self.offset = update["update_id"] + 1
         if self.offset is not None:
+            self.routed.clear()
             self.inbox.put(self.offset)
 
     def introduce(self):
@@ -219,13 +233,27 @@ class TelegramEntrance:
         telegram.later(telegram.api, "setMyCommands", commands=STRANGER_COMMANDS, scope={"type": "all_private_chats"})
 
     def skip(self):
-        """Let go of everything Telegram kept: asking for the last update alone confirms the rest."""
-        last = self.api.call("getUpdates", offset=-1, timeout=0, allowed_updates=ALLOWED_UPDATES)
-        if last:
-            self.offset = last[-1]["update_id"] + 1
-            self.inbox.put(self.offset)
+        """Let go of what Telegram kept from longer than RESUME_WITHIN ago, and tell each paired person whose
+        messages were among it. What was sent since is left for poll."""
+        access.read()  # who is paired can be told, before anything is let go
+        offset, since, let_go = self.offset, time.time() - RESUME_WITHIN, {}
+        for _ in range(SKIPPED_AT_MOST):
+            found = self.api.call("getUpdates", offset=offset, timeout=0, allowed_updates=ALLOWED_UPDATES) or []
+            recent = next((n for n, update in enumerate(found) if sent_at(update) >= since), len(found))
+            for message in (update.get("message") for update in found[:recent]):
+                if message and self.paired_in_private(message.get("chat"), message.get("from")):
+                    let_go.setdefault(str(message["chat"]["id"]), []).append(message.get("date") or since)
+            if found:
+                offset = found[recent]["update_id"] if recent < len(found) else found[-1]["update_id"] + 1
+            if recent < len(found) or not found:
+                break
+        self.offset = offset
+        if offset is not None:
+            self.inbox.put(offset)
         self.skip_kept = False
-        log("the router was down too long; messages sent meanwhile are skipped")
+        log(f"the router was down too long; {sum(map(len, let_go.values()))} message(s) sent meanwhile are skipped")
+        for chat, times in let_go.items():
+            telegram.later(telegram.send, chat, kept_queue.not_taken(chat, times))
 
     def save(self, now):
         offset, at = self.saved
@@ -381,6 +409,8 @@ class TelegramEntrance:
         the front desk's plugin, and tell the people `assistant pair` approved that they're paired."""
         self.keep_polling(now)
         self.save(now)
+        if self.taken == self.offset == self.saved[0]:
+            self.routed.set()
         self.watch_front_desk(now)
         if now >= self.next_inbox:
             self.next_inbox = now + INBOX_EVERY

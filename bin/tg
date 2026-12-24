@@ -93,13 +93,17 @@ class Tg:
             self.sent(result)
         return result
 
+    def record(self, kind, markdown="", files=(), buttons=(), copy=(), msg_id=""):
+        """A message as the add-ins hear of it (tg_sent)."""
+        return {"kind": kind, "msg_id": str(msg_id), "markdown": markdown,
+                "files": [file_facts(path) for path in files], "buttons": list(buttons), "copy": list(copy)}
+
     def tell_addons(self, kind, result, markdown="", files=(), buttons=(), copy=(), msg_id=None):
-        """Pass a message Telegram took to the add-ins that are on (tg_sent); nothing for one held.
-        A failure there is the add-in's to log: the message went."""
+        """Pass a message Telegram took to the add-ins that are on (tg_sent); nothing for one held, which
+        they hear of once it goes out (post). A failure there is the add-in's to log: the message went."""
         if msg_id is None and not isinstance(result, dict):
             return
-        record = {"kind": kind, "msg_id": str(msg_id or result.get("message_id") or ""), "markdown": markdown,
-                  "files": [file_facts(path) for path in files], "buttons": list(buttons), "copy": list(copy)}
+        record = self.record(kind, markdown, files, buttons, copy, msg_id or result.get("message_id") or "")
         addons.call("tg_sent", os.environ.get("ASSISTANT_USER", ""), self.chat, record)
 
     def send(self, args):
@@ -126,12 +130,16 @@ class Tg:
         else:
             self.send_rich(chunks[-1], files, reply_to, copy)
 
-    def post(self, method, files=None, **params):
-        """Send a message to the chat, or hold it while Telegram can't be reached. A sender's own
+    def post(self, method, record, files=None, **params):
+        """Send a message to the chat, or hold it while Telegram can't be reached, with record, what the
+        add-ins hear once it goes out (not of a job's, which isn't the conversation). A sender's own
         disable_notification wins over quiet hours, so --sound asks for a notification outright."""
+        sender = os.environ.get("ASSISTANT_USER")
+        told = {"sender": sender, "record": record} if sender and not os.environ.get("ASSISTANT_JOB") else None
         if self.sound:
             params["disable_notification"] = False
-        return self.posted(send_or_hold(self.api, method, files=files, by=self.by, chat_id=self.chat, **params))
+        return self.posted(send_or_hold(self.api, method, files=files, by=self.by, told=told,
+                                        chat_id=self.chat, **params))
 
     def send_rich(self, markdown, files=(), reply_to=None, copy=()):
         """One rich message: the Markdown, then each file as a media block below it."""
@@ -143,7 +151,7 @@ class Tg:
             media.append({"id": f"m{n}", "media": {"type": kind, "media": f"attach://file{n}"}})
             uploads[f"file{n}"] = path
         rich = {"markdown": "\n\n".join(blocks), **({"media": media} if media else {})}
-        result = self.post("sendRichMessage", files=uploads or None, rich_message=rich, reply_markup=copy_buttons(copy),
+        result = self.post("sendRichMessage", self.record("send", markdown, files, copy=copy), files=uploads or None, rich_message=rich, reply_markup=copy_buttons(copy),
                            reply_parameters=reply(reply_to))
         self.tell_addons("send", result, markdown, files, copy=copy)
 
@@ -156,7 +164,7 @@ class Tg:
         for path in files:
             kind = file_kind(path)
             method = "sendPhoto" if kind == "photo" else "sendDocument"
-            result = self.post(method, files={kind: path}, reply_markup=copy_buttons(copy),
+            result = self.post(method, self.record("send", files=[path], copy=copy), files={kind: path}, reply_markup=copy_buttons(copy),
                                reply_parameters=reply(reply_to))
             self.tell_addons("send", result, files=[path], copy=copy)
             reply_to, copy = None, ()

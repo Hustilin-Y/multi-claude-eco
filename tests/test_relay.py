@@ -137,3 +137,67 @@ def test_an_answer_put_on_the_relay_says_whether_a_request_still_waited_for_it(l
     monkeypatch.setattr(lib.entrance, "settings", lambda: {})
     with pytest.raises(OSError):
         lib.entrance.answer("/voice/0badcafe", {})
+
+
+class Socket:
+    """A connection to the relay that brings these messages, then goes quiet, then closes."""
+
+    def __init__(self, lib, *messages, on_quiet=lambda: None):
+        self.lib, self.messages, self.on_quiet, self.sent, self.heard = lib, list(messages), on_quiet, [], float("inf")
+
+    def recv(self):
+        if self.messages:
+            return json.dumps(self.messages.pop(0))
+        if self.on_quiet:
+            self.on_quiet()
+            self.on_quiet = None
+            raise socket.timeout
+        raise self.lib.websocket.WebSocketClosed("closed")
+
+    def send(self, text):
+        self.sent.append(json.loads(text)["envelope_id"])
+
+    def settimeout(self, seconds):
+        pass
+
+    ping = close = lambda self: None
+
+
+def listens(lib, entrance, monkeypatch, connection):
+    monkeypatch.setattr(lib.entrance.WebSocket, "connect", lambda url, headers: connection)
+    with pytest.raises(lib.websocket.WebSocketClosed):
+        entrance.listen()
+
+
+def test_an_envelope_is_acknowledged_once_the_loop_has_routed_it(lib, monkeypatch):
+    entrance = lib.entrance.RelayEntrance("wss://relay.test/queue", "vm-token")
+    tap = {"envelope_id": "T1", "type": "panel", "payload": {}}
+    unrouted = Socket(lib, {"type": "hello"}, tap)
+    listens(lib, entrance, monkeypatch, unrouted)
+    assert unrouted.sent == []
+
+    again = Socket(lib, {"type": "hello"}, tap, on_quiet=lambda: entrance.done(tap))  # the relay sends it again
+    listens(lib, entrance, monkeypatch, again)
+
+    assert again.sent == ["T1"] and entrance.waiting() == [tap]  # and the loop gets it once
+
+
+def test_one_routed_as_the_connection_dropped_is_not_routed_twice(lib, monkeypatch):
+    """A new connection starts with everything unacknowledged, sent before our acknowledgement gets there."""
+    entrance = lib.entrance.RelayEntrance("wss://relay.test/queue", "vm-token")
+    tap = {"envelope_id": "T1", "type": "panel", "payload": {}}
+    listens(lib, entrance, monkeypatch, Socket(lib, tap))
+    entrance.done(tap)
+    again = Socket(lib, {"type": "hello"}, tap)
+    listens(lib, entrance, monkeypatch, again)
+
+    assert again.sent == ["T1"] and entrance.waiting() == [tap]
+
+
+def test_an_id_the_relay_uses_again_after_an_acknowledgement_is_taken_again(lib, monkeypatch):
+    entrance = lib.entrance.RelayEntrance("wss://relay.test/queue", "vm-token")
+    opened = {"envelope_id": "chat_open:100:1", "type": "chat_open", "payload": {}}
+    listens(lib, entrance, monkeypatch, Socket(lib, opened, on_quiet=lambda: entrance.done(opened)))
+    listens(lib, entrance, monkeypatch, Socket(lib, opened))
+
+    assert entrance.waiting() == [opened, opened]

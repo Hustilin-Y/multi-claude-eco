@@ -30,6 +30,15 @@ And in the relay (`fix/review-relay`):
 
 `assistant relay deploy`.
 
+And messages that got lost, or held everyone up (`fix/review-lost-messages`):
+
+- Messages waiting to be typed in (the assistant asleep, a dialog open, a `/clear` before them) survive a restart of the router, in `state/queue/`. Telegram and the relay are told a message was taken only once the router has routed it.
+- After over an hour down the router still doesn't deliver old messages late, but it takes those of the last hour and tells each person which ones didn't reach them.
+- A slow Telegram no longer stops the whole router when a message comes from the Mini App's chat or Siri.
+- An answer held while Telegram was out of reach shows up in the Mini App's chat once it goes out.
+
+Router restart.
+
 ## 2026-12-22
 
 - **The assistants' rules no longer promise full sudo** (`own/rules-sudo-rights`). They said "passwordless sudo" on every machine, also on one where the bot's user may run only a few commands. Now they point to `sudo -n -l` and say not to work around what it leaves out. `assistant install` for the assistants' rules, no restart; each assistant reads them from its next `/clear`.

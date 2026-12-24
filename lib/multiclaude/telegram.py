@@ -417,9 +417,10 @@ class Outbox:
     def waiting(self):
         return any(self.dir.glob("*.json"))
 
-    def hold(self, method, params, files=None, by=None):
+    def hold(self, method, params, files=None, by=None, told=None):
         """Keep a message to send later. Its files are copied, since the sender may delete them;
-        by is the stamp it gets once sent (ChatHistory.remember)."""
+        by is the stamp it gets once sent (ChatHistory.remember), and told ({"sender", "record"}) what the
+        add-ins hear then (tg_sent)."""
         name = f"{time.time_ns()}-{os.getpid()}"
         kept = {}
         with jsonfile.locked(self.lock):
@@ -430,7 +431,7 @@ class Outbox:
                 kept[field] = str(copy)
             jsonfile.write_json(self.dir / f"{name}.json",
                                 {"method": method, "params": params, "files": kept, "held": time.time(),
-                                 **({"by": by} if by else {})})
+                                 **({"by": by} if by else {}), **({"told": told} if told else {})})
 
     def flush(self, api):
         """Send the held messages in order. True once none is left; False if the rest has to
@@ -462,6 +463,8 @@ class Outbox:
         result = api.call(held["method"], files=held["files"] or None, **with_held_note(held))
         if isinstance(result, dict) and result.get("message_id"):
             ChatHistory(self.chat).remember(result["message_id"], by=held.get("by"))
+            if told := held.get("told"):
+                addons.call("tg_sent", told["sender"], self.chat, {**told["record"], "msg_id": str(result["message_id"])})
 
 
 def with_held_note(held):
@@ -479,18 +482,18 @@ def with_held_note(held):
     return {**params, "rich_message": rich}
 
 
-def send_or_hold(api, method, files=None, by=None, **params):
+def send_or_hold(api, method, files=None, by=None, told=None, **params):
     """BotApi.call with api for a method that posts a message, after anything held for its chat.
     If Telegram can't be reached, the message is held instead (see OUTBOX), with by, the stamp it
-    gets once sent. The sent message, or None if it was held; TelegramError if Telegram refused it."""
+    gets once sent, and told, what the add-ins hear then. The sent message, or None if it was held; TelegramError if Telegram refused it."""
     box = Outbox(params["chat_id"])
     if box.waiting() and not box.flush(api):
-        box.hold(method, params, files, by)
+        box.hold(method, params, files, by, told)
         return None
     try:
         return api.call(method, files=files, **params)
     except Unreachable:
-        box.hold(method, params, files, by)
+        box.hold(method, params, files, by, told)
         return None
 
 

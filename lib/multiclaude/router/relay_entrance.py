@@ -1,8 +1,8 @@
 """The way in from the relay (relay/, a Cloudflare Worker), which holds control panel taps, and what
 the add-ins that are on take in there, until the VM takes them, so nothing is lost while it's
 offline. An outgoing WebSocket (so no public address) takes envelopes,
-{envelope_id, type, payload}, and acknowledges each; what wasn't acknowledged comes again on the
-next connection. What goes back (a panel snapshot, an add-in's answer) is a PUT.
+{envelope_id, type, payload}, and acknowledges each once the loop has routed it, so one that comes as
+the router stops isn't lost; what wasn't acknowledged comes again on the next connection. What goes back (a panel snapshot, an add-in's answer) is a PUT.
 
 state/relay.json, readable by the owner only, holds {"relay_url": "wss://…/queue", "relay_token"};
 `assistant relay deploy` writes it."""
@@ -21,6 +21,7 @@ from multiclaude.log import log
 from multiclaude.websocket import WebSocket, WebSocketClosed
 
 QUIET_PING = 2       # ping a connection that has said nothing for this long
+ACK_EVERY = 0.5      # how long an acknowledgement may wait for the connection's thread
 DEAD_AFTER = 6       # and give up on it after this long without a word
 RETRY_FIRST, RETRY_MAX = 2, 60  # seconds between attempts to connect, doubling
 PUT_TIMEOUT = 10
@@ -84,6 +85,9 @@ class RelayEntrance(threading.Thread):
         self.relay_url = relay_url
         self.relay_token = relay_token
         self.inbox = queue.Queue()  # envelopes: {"type": "panel", or an add-in's type, "payload"}
+        self.unrouted = set()  # the ids taken and not acknowledged yet: one that comes again meanwhile isn't new
+        self.routed = queue.Queue()  # the ids the loop is done with, to acknowledge
+        self.resent = set()  # acknowledged as this connection opened, when the relay had sent them again already
         self.greeted = False  # whether the relay said hello on the current connection
 
     def run(self):
@@ -104,28 +108,54 @@ class RelayEntrance(threading.Thread):
     def listen(self):
         """One connection, until it ends."""
         ws = WebSocket.connect(self.relay_url, headers=[("Authorization", f"Bearer {self.relay_token}")])
-        ws.settimeout(QUIET_PING)
+        ws.settimeout(min(ACK_EVERY, QUIET_PING))
+        pinged = time.monotonic()
+        self.resent = set()
         try:
+            self.resent = set(self.acknowledge(ws))
             while True:
+                self.acknowledge(ws)
                 try:
                     envelope = json.loads(ws.recv())
                 except socket.timeout:
-                    if time.monotonic() - ws.heard > DEAD_AFTER:
+                    now = time.monotonic()
+                    if now - ws.heard > DEAD_AFTER:
                         raise WebSocketClosed(f"nothing heard for {DEAD_AFTER}s") from None
-                    ws.ping()
+                    if now - max(ws.heard, pinged) >= QUIET_PING:
+                        ws.ping()
+                        pinged = now
                     continue
-                self.take(ws, envelope)
+                self.take(envelope)
         finally:
             ws.close()
 
-    def take(self, ws, envelope):
-        """Acknowledge and queue one envelope."""
+    def acknowledge(self, ws):
+        """Acknowledge what the loop has routed since; their ids. The socket is this thread's alone."""
+        acknowledged = []
+        while not self.routed.empty():
+            envelope_id = self.routed.get_nowait()
+            ws.send(json.dumps({"envelope_id": envelope_id}))
+            self.unrouted.discard(envelope_id)
+            acknowledged.append(envelope_id)
+        return acknowledged
+
+    def done(self, envelope):
+        """From the loop: it has routed envelope."""
+        self.routed.put(envelope["envelope_id"])
+
+    def take(self, envelope):
+        """Queue one envelope for the loop, unless it is one the loop has already."""
         if envelope.get("type") == "hello":
             self.greeted = True
             log("relay: connected")
-        if envelope.get("envelope_id"):
-            ws.send(json.dumps({"envelope_id": envelope["envelope_id"]}))
-            self.inbox.put(envelope)
+        envelope_id = envelope.get("envelope_id")
+        if not envelope_id or envelope_id in self.unrouted:
+            return
+        if envelope_id in self.resent:
+            self.resent.discard(envelope_id)
+            return
+        self.unrouted.add(envelope_id)
+        self.inbox.put(envelope)
 
     def waiting(self):
         """The envelopes that arrived since the last call."""

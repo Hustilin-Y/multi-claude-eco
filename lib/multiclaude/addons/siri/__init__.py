@@ -41,10 +41,16 @@ def handle(desk, payload):
         desk.background("a Siri request", answer, request_id, UNKNOWN_KEY)
         return
     log(f"{name}: voice request {request_id} ({len(payload.get('text') or '')} characters)")
-    if hear(desk.users.get(name), str(payload.get("text") or ""), request_id, float(payload.get("said") or 0)):
-        desk.background("a Siri request", pass_on_reply, request_id)
+    words, said = str(payload.get("text") or ""), float(payload.get("said") or 0)
+    desk.background("a Siri request", take, desk.users.get(name), words, request_id, said)
+
+
+def take(user, words, request_id, said):
+    """Off the router's loop, since the words are shown in the chat first, which waits for Telegram."""
+    if hear(user, words, request_id, said):
+        pass_on_reply(request_id)
     else:
-        desk.background("a Siri request", answer, request_id, {"reply": not_set_up_reply()})
+        answer(request_id, {"reply": not_set_up_reply()})
 
 
 def hear(user, words, request_id, said):
