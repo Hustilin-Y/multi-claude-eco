@@ -82,6 +82,32 @@ def test_a_message_from_the_mini_app_is_shown_in_the_dm_and_typed_into_the_assis
     assert [args[1] for args, _ in r.keystrokes if args[0] == "paste-buffer"] == ["-p"]
 
 
+def test_a_slow_telegram_holds_up_neither_the_loop_nor_the_order(r, desk, chat, monkeypatch):
+    later = []
+    monkeypatch.setattr(chat, "later", lambda fn, *args: later.append((fn, args)))
+    desk.relay_inbound(message("first"))
+    desk.relay_inbound(message("/stop", client_id=CID.replace("0b", "1b")))
+    desk.relay_inbound(message("second", client_id=OTHER_CID))
+
+    alice = desk.users["alice"]
+    assert r.api_calls == [] and alice.queue == []  # nothing was sent from the loop
+
+    copies = [(fn, args) for fn, args in later if fn is chat.run_line]
+    assert len(copies) == 1  # one after another
+    stopped_at = []
+    monkeypatch.setattr(desk, "stop", lambda user: stopped_at.append(len(user.queue)))
+    copies[0][0](*copies[0][1])
+    assert [item.body for item in delivered(alice)] == ["first", "second"] and stopped_at == [1]
+
+
+def test_a_copy_that_fails_oddly_holds_up_nothing_behind_it(r, desk, chat, monkeypatch):
+    monkeypatch.setattr(chat, "post_copy", lambda user, text: 1 / 0 if text == "first" else "7")
+    desk.relay_inbound(message("first"))
+    desk.relay_inbound(message("second", client_id=OTHER_CID))
+
+    assert [(item.body, item.msg_id) for item in delivered(desk.users["alice"])] == [("first", ""), ("second", "7")]
+
+
 def test_a_retry_is_taken_once_and_the_same_id_from_two_people_twice(r, desk, chat):
     """The relay forgets an envelope once the router has it, so a retry comes again."""
     desk.relay_inbound(message())

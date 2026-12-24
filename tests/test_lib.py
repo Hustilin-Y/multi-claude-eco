@@ -312,6 +312,21 @@ def test_a_held_message_is_stamped_once_it_goes_out(outbox, bot_api):
     assert (history.sent_by(501), history.sent_by(502)) == ("bob", None)
 
 
+def test_add_ins_hear_of_a_held_message_once_it_goes_out(outbox, bot_api, monkeypatch):
+    from multiclaude import addons, telegram
+    heard = []
+    monkeypatch.setattr(addons, "call", lambda hook, *args: heard.append((hook, *args)) or [])
+    record = {"kind": "send", "msg_id": "", "markdown": "hi"}
+    outbox.hold("sendRichMessage", {"chat_id": "100", "rich_message": {"markdown": "hi"}},
+                told={"sender": "alice", "record": record})
+    outbox.hold("sendRichMessage", {"chat_id": "100", "rich_message": {"markdown": "the router's"}})
+    assert heard == []
+
+    assert outbox.flush(telegram.BotApi(base=bot_api.url)) is True
+
+    assert heard == [("tg_sent", "alice", "100", {**record, "msg_id": "501"})]
+
+
 def test_a_held_message_refused_or_held_too_long_is_dropped(outbox, bot_api):
     from multiclaude import telegram
     outbox.hold("sendRichMessage", {"chat_id": "100", "rich_message": {"markdown": "from yesterday"}})

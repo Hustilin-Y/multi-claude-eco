@@ -525,17 +525,58 @@ def test_one_update_that_fails_does_not_cost_the_rest_or_come_again(r, monkeypat
     assert [text for _, text in found.waiting()] == ["fine"] and found.offset == 102
 
 
-def test_after_a_long_outage_what_telegram_kept_is_skipped_rather_than_delivered_late(r):
-    allow(r, ALICE_CHAT)
+def sent_ago(text, seconds, update_id, sender=ALICE_CHAT):
+    return {"update_id": update_id, "message": {**message(text, sender), "date": int(time.time() - seconds)}}
+
+
+def after_long_down(r, *batches):
     write_json(r.entrance.STATE, {"offset": 50, "saved": time.time() - r.entrance.RESUME_WITHIN - 1})
     found = r.entrance.TelegramEntrance()
-    found.api = Polled([{"update_id": 99, "message": message("hours ago")}], [{"update_id": 100, "message": message("now")}])
+    found.api = Polled(*batches)
+    return found
+
+
+def test_after_a_long_outage_people_hear_what_was_not_taken_and_recent_messages_come(r):
+    allow(r, ALICE_CHAT, BOB_CHAT)
+    old = 5 * 3600
+    found = after_long_down(
+        r, [sent_ago("one", old, 97), sent_ago("two", old - 60, 98), sent_ago("spam", old, 99, sender=STRANGER)],
+        [sent_ago("just now", 60, 100)], [sent_ago("just now", 60, 100)])
 
     found.poll()
 
-    skip, poll = found.api.asked("getUpdates")
-    assert (skip["offset"], skip["timeout"], poll["offset"]) == (-1, 0, 100)
-    assert [m.text for m in found.waiting()] == ["now"]
+    assert [m.text for m in found.waiting()] == ["just now"]
+    assert [call["offset"] for call in found.api.asked("getUpdates")] == [50, 100, 100]
+    ((chat, text),) = [(p["chat_id"], p["rich_message"]["blocks"][0]["text"]) for m, p in r.api_calls if m == "sendRichMessage"]
+    assert chat == ALICE_CHAT and "2 messages" in "".join(text) and "didn't reach me" in "".join(text)
+
+
+def test_a_long_outage_with_nothing_sent_says_nothing(r):
+    allow(r, ALICE_CHAT)
+    found = after_long_down(r, [], [])
+
+    found.poll()
+
+    assert found.waiting() == [] and not [m for m, _ in r.api_calls if m == "sendRichMessage"]
+
+
+def test_telegram_is_not_told_a_message_was_taken_before_the_loop_has_routed_it(r, monkeypatch):
+    """Asking for the next update has Telegram forget the ones before it."""
+    allow(r, ALICE_CHAT)
+    found = entrance(r, {"message": message("one")})
+    found.poll()
+    waited = []
+    monkeypatch.setattr(found.routed, "wait", lambda seconds: waited.append(found.routed.is_set()))
+    monkeypatch.setattr(found, "poll", lambda: (_ for _ in ()).throw(SystemExit))
+
+    for loop_ran in (False, True):
+        if loop_ran:
+            found.waiting()
+            found.tick(time.time())
+        with pytest.raises(SystemExit):
+            found.poll_on()
+
+    assert waited == [False, True]
 
 
 def test_how_far_it_polled_is_saved_only_once_the_loop_has_taken_what_came(r):

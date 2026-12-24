@@ -1468,7 +1468,7 @@ def test_messages_that_arrive_while_the_router_restarts_are_routed(r, desk, monk
     after = restarted_desk(r, monkeypatch)
     after.poll()
 
-    assert [w.body for w in after.users["alice"].queue] == ["during the restart"]
+    assert [w.body for w in after.users["alice"].queue] == ["before", "during the restart"]  # neither was typed yet
 
 
 def test_a_front_desk_transcript_started_during_the_restart_is_read_from_the_top(r, desk, monkeypatch):
@@ -1483,7 +1483,7 @@ def test_a_front_desk_transcript_started_during_the_restart_is_read_from_the_top
     after = restarted_desk(r, monkeypatch)
     after.poll()
 
-    assert [w.body for w in after.users["alice"].queue] == ["in the new transcript"]
+    assert [w.body for w in after.users["alice"].queue] == ["before", "in the new transcript"]
 
 
 def test_after_a_long_outage_messages_from_the_gap_are_not_delivered_late(r, desk, monkeypatch):
@@ -3533,3 +3533,81 @@ def test_a_poller_coming_back_or_a_front_desk_starting_counts_as_fine(r, desk, m
     for now in range(1000, 1000 + 2 * r.poller.DOWN_AFTER, r.poller.CHECK_EVERY):
         tick(now)
     assert restarts == []
+
+
+# --- messages queued when the router stops ---------------------------------------------------------
+
+def restarted(r):
+    desk = r.desk.Desk()
+    desk.load_users()
+    return desk
+
+
+def queued(desk, name="alice"):
+    return [(item.msg_id, item.body) for item in desk.users[name].queue]
+
+
+def test_messages_not_typed_yet_are_there_after_a_restart(r, desk):
+    desk.inbound(channel("first", msg_id="5"))
+    desk.inbound(channel("second", msg_id="6"))
+    desk.users["alice"].enqueue(r.work.Clear(time.time()))
+
+    again = restarted(r)
+
+    assert queued(again) == [("5", "first"), ("6", "second")]
+    assert again.users["alice"].queue[0].header == desk.users["alice"].queue[0].header
+    assert again.users["alice"].turn.busy and again.users["bob"].queue == []
+
+
+def test_a_typed_message_is_not_typed_again_after_a_restart(r, desk, monkeypatch):
+    alice = desk.users["alice"]
+    monkeypatch.setattr(alice, "ready", lambda: True)
+    desk.inbound(channel("hello"))
+    r.work.Worker(alice).step(time.time() + r.work.GATHER)
+    assert alice.queue == []
+
+    assert queued(restarted(r)) == []
+
+
+def test_a_message_telegram_sends_again_after_a_restart_is_not_queued_twice(r, desk):
+    desk.inbound(channel("hello"))
+
+    again = restarted(r)
+    again.inbound(channel("hello"))
+
+    assert queued(again) == [("5", "hello")]
+
+
+def test_a_choice_and_another_persons_answer_survive_a_restart_with_whose_they_are(r, desk):
+    now = time.time()
+    alice = desk.users["alice"]
+    via = r.messages.Via("Bob", "Alice", "812")
+    answer = r.messages.Inbound(BOB_CHAT, BOB_CHAT, "815", "yes", {"ts": "2026-10-08T18:53:12.000Z"}, via=via)
+    desk.deliver(desk.users["bob"], answer, now, to=alice)
+    before = [(item.header, item.body, item.msg_id) for item in alice.queue]
+
+    assert [(item.header, item.body, item.msg_id) for item in restarted(r).users["alice"].queue] == before
+    assert "Bob isn't your person" in before[0][0]
+
+
+def test_a_message_queued_too_long_ago_is_told_about_instead_of_typed_late(r, desk):
+    desk.inbound(channel("urgent then"))
+    path = r.paths.STATE / "queue" / "alice.json"
+    kept = read_json(path)
+    kept["messages"][0]["at"] -= r.desk.RESUME_WITHIN + 60
+    write_json(path, kept)
+    r.api_calls.clear()
+
+    again = restarted(r)
+
+    assert queued(again) == [] and restarted(r).users["alice"].queue == []
+    (text,) = sent(r, ALICE_CHAT)
+    assert "didn't reach me" in text and "Send it again" in text
+
+
+def test_a_kept_queue_that_cannot_be_read_stops_nobody(r, desk):
+    path = r.paths.STATE / "queue" / "alice.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"chat": "100", "messages": [{"at": 1}, 7, {"inbound": {"odd": 1}, "at": 9999999999}]}')
+
+    assert restarted(r).users["alice"].queue == []

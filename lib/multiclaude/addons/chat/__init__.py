@@ -38,6 +38,7 @@ add-in's event on an open page: "model_message" (key, model,
 markdown, done, meta), "addon_state" (addon, state; the page's tab for that add-in gets it, the
 newest only; at most ADDON_STATE_MAX bytes) or "status" with a target and a text. The hooks run on
 the router's loop (tabs, models and actions every EXTRAS_EVERY), so they keep what's slow to get."""
+import collections
 import json
 import os
 import re
@@ -69,6 +70,8 @@ TAB_ACTIONS_MAX = 4                        # tab requests of one person running 
 _assisting = set()                         # people with a field being improved
 _tab_actions = {}                          # name -> tab requests running (under _tab_lock)
 _tab_lock = threading.Lock()
+_lines = {}                                # name -> their messages being passed on, in order (in_line, under _line_lock)
+_line_lock = threading.Lock()
 MEMBERS_EVERY = 10 * 60                    # the members list is put again this often, in case the relay lost it
 MEMBERS_RETRY = 30
 CHAT_COMMAND_RE = re.compile(r"/chat(@\w+)?")
@@ -271,6 +274,38 @@ def take_message(desk, payload, now=None):
     if target:
         to_target(user, target, text, client_id, now)
         return
+    if is_command(text) and user.name not in _lines:
+        pass_on(desk, user, client_id, text, now)
+    else:
+        in_line(user, lambda: pass_on(desk, user, client_id, text, now))
+
+
+def in_line(user, step):
+    """Run step in the background after the person's steps before it: the copy in the Telegram chat waits for
+    Telegram, which mustn't hold up the router's loop, and their messages keep their order."""
+    with _line_lock:
+        line = _lines.setdefault(user.name, collections.deque())
+        line.append(step)
+        if len(line) > 1:
+            return  # run_line is at one before it, and goes on to this
+    later(run_line, user.name)
+
+
+def run_line(name):
+    while True:
+        try:
+            _lines[name][0]()
+        except Exception as e:  # noqa: BLE001 — the ones behind it still go
+            log(f"{name}: passing on a chat message failed: {e!r}")
+        with _line_lock:
+            _lines[name].popleft()
+            if not _lines[name]:
+                del _lines[name]
+                return
+
+
+def pass_on(desk, user, client_id, text, now):
+    """Copy a message to the person's Telegram chat, then give it to the router like one sent there."""
     from multiclaude.channels import TelegramChat
     from multiclaude.router import inbound
     user.reply_to = TelegramChat(user.chat_id)
@@ -278,7 +313,10 @@ def take_message(desk, payload, now=None):
     feed.message_came(now)
     msg_id = ""
     if not is_command(text):
-        msg_id = post_copy(user, text)
+        try:
+            msg_id = post_copy(user, text)
+        except Exception as e:  # noqa: BLE001 — the message matters more than its copy
+            log(f"{user.name}: can't copy a chat message to Telegram: {e!r}")
         files.note_message_id(user.name, client_id, msg_id)
         feed.add({"kind": "user_message", "key": events.user_key(msg_id) if msg_id else f"u:c{client_id}",
                   "ts": events.iso(now), "client_id": client_id, "msg_id": msg_id, "text": text,
