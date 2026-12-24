@@ -265,8 +265,19 @@ save_api_settings() {
   fi
 }
 
+# update_access JQ-ARGS…: rewrite who may reach the bot through jq, under the lock the router takes to keep
+# a stranger's pairing code there (lib/multiclaude/access.py). The lock is let go before anything else starts.
+update_access() {
+  local tmp
+  (
+    flock 7
+    tmp=$(mktemp "$TELEGRAM_DIR/.access.XXXXXX")
+    jq "$@" "$ACCESS" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$ACCESS"
+  ) 7>>"$TELEGRAM_DIR/access.lock"
+}
+
 cmd_pair() {
-  local code="${1:-}" name="${2:-}" display="${3:-}" entry sender chat tmp
+  local code="${1:-}" name="${2:-}" display="${3:-}" entry sender chat
   [ -n "$code" ] || die "usage: assistant pair <code> [<name> [<display name>]]"
   code=$(tr 'A-Z' 'a-z' <<<"$code")
   [ -f "$ACCESS" ] || die "no pending codes; message the bot first"
@@ -277,15 +288,12 @@ cmd_pair() {
   chat=$(jq -r .chatId <<<"$entry")
 
   # Approve the sender, then switch to allowlist so strangers get no reply at all.
-  tmp=$(mktemp "$TELEGRAM_DIR/.access.XXXXXX")
-  jq --arg c "$code" --arg s "$sender" '
+  update_access --arg c "$code" --arg s "$sender" '
     .allowFrom = ((.allowFrom // []) + [$s] | unique)
     | del(.pending[$c])
     | .dmPolicy = "allowlist"
     | .ackReaction = (.ackReaction // "👀")
-  ' "$ACCESS" > "$tmp"
-  chmod 600 "$tmp"
-  mv "$tmp" "$ACCESS"
+  '
   # Whoever polls Telegram (the plugin, or the router itself) watches approved/ and sends the
   # "Paired!" confirmation.
   mkdir -p "$TELEGRAM_DIR/approved"
@@ -316,13 +324,10 @@ cmd_pair() {
 
 # Open the bot to pairing so a new person can get a code (`off` closes it again).
 cmd_invite() {
-  local policy=pairing tmp username
+  local policy=pairing username
   [ "${1:-}" = off ] && policy=allowlist
   [ -f "$ACCESS" ] || die "no access file yet; run: assistant setup"
-  tmp=$(mktemp "$TELEGRAM_DIR/.access.XXXXXX")
-  jq --arg p "$policy" '.dmPolicy = $p' "$ACCESS" > "$tmp"
-  chmod 600 "$tmp"
-  mv "$tmp" "$ACCESS"
+  update_access --arg p "$policy" '.dmPolicy = $p'
   if [ "$policy" = allowlist ]; then echo "Pairing closed. Only approved users can reach the bot."; return; fi
   username=$(bot_username "$(bot_token)")
   cat <<EOF

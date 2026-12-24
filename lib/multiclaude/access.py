@@ -7,6 +7,7 @@ work with either:
 {"requireMention", "allowFrom"}}, "mentionPatterns": [regex], "ackReaction": "👀"}.
 Nothing here changes who is allowed: the owner does that on the machine. gate() only hands out
 and counts pairing codes, as the plugin does."""
+import contextlib
 import json
 import os
 import re
@@ -14,15 +15,22 @@ import secrets
 import time
 from typing import NamedTuple
 
-from multiclaude import paths
+from multiclaude import jsonfile, paths
 from multiclaude.log import log
 
 FILE = paths.TELEGRAM_DIR / "access.json"
 # `assistant pair` leaves <sender id> here for each person it approved, to be told they're paired.
 APPROVED = paths.TELEGRAM_DIR / "approved"
+# Whoever changes the file holds this: the router here, `assistant pair` and `invite` (bin/assistant).
+LOCK = paths.TELEGRAM_DIR / "access.lock"
 CODE_VALID_FOR = 3600  # seconds a pairing code can be approved
 PENDING_MAX = 3        # codes waiting at once; more strangers get no answer
 REPLIES_MAX = 2        # times a stranger is told their code: at first, and one reminder
+
+
+class Unreadable(Exception):
+    """The access file is there but can't be read now (too many open files, its permissions). Who is
+    allowed isn't known then: nobody is let in or turned away, and the file is never written."""
 
 
 class Verdict(NamedTuple):
@@ -35,7 +43,7 @@ class Verdict(NamedTuple):
 
 def read():
     """The access file with its defaults filled in: pairing, nobody allowed. One that can't be
-    parsed is moved aside and counts as none, as the plugin has it."""
+    parsed is moved aside and counts as none, as the plugin has it; Unreadable when it can't be read."""
     try:
         with open(FILE) as f:
             kept = json.load(f)
@@ -44,8 +52,7 @@ def read():
     except FileNotFoundError:
         kept = {}
     except OSError as e:
-        log(f"can't read {FILE}: {e}")
-        kept = {}
+        raise Unreadable(f"can't read {FILE}: {e}") from e
     except ValueError:
         aside = f"{FILE}.corrupt-{int(time.time() * 1000)}"
         try:
@@ -87,10 +94,25 @@ def pending_code(access, sender):
 
 def current(now=None):
     """The access file as it stands now, expired pairing codes dropped from it."""
+    now = time.time() if now is None else now
     access = read()
-    if prune(access, time.time() if now is None else now):
-        save(access)
+    if prune(access, now):
+        try:
+            with changing() as access:
+                prune(access, now)
+        except OSError as e:
+            log(f"can't drop expired pairing codes from {FILE}: {e}")
     return access
+
+
+@contextlib.contextmanager
+def changing():
+    """The access file read afresh under its lock, and saved after the with block."""
+    paths.TELEGRAM_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with jsonfile.locked(LOCK):
+        access = read()
+        yield access
+        save(access)
 
 
 def gate(message, username, now=None):
@@ -103,9 +125,15 @@ def gate(message, username, now=None):
     access = read()
     pruned = prune(access, now)
     verdict = decide(access, message, username, now)
-    if pruned or verdict.action == "pair":
-        save(access)
-    return verdict
+    if not pruned and verdict.action != "pair":
+        return verdict
+    try:
+        with changing() as access:  # decided again: someone may have been paired since
+            prune(access, now)
+            return decide(access, message, username, now)
+    except OSError as e:
+        log(f"can't save {FILE}: {e}")
+        return verdict if verdict.action != "pair" else Verdict("drop", access)  # a code not kept can't be approved
 
 
 def decide(access, message, username, now):

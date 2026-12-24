@@ -2,6 +2,16 @@
 
 What changed on `live`, the fork's deploy branch: korsicheg/multiclaude's `main` plus the topic branches merged into it. Newest first.
 
+## 2026-12-24
+
+Three fixes from the review of 24 Dec 2026 (`fix/forwards-dialogs-access`):
+
+- **A forwarded message is no longer called the person's own request.** The header names who it is from and says these are not the person's words; sent together with a comment, its text is quoted. A forwarded `/plugin install …`, `/mcp add …` or `/clear` is passed on as text, never carried out. Works with either front desk.
+- **A dialog quoted in the conversation is not answered.** Approval and safeguards dialogs count only while the message box is hidden, so an assistant showing such text no longer holds up its person's messages or gets keys pressed.
+- **An access file that can't be read for a moment no longer unpairs everyone.** The router leaves the messages at Telegram and tries again; `assistant pair`, `assistant invite` and the router change the file under one lock.
+
+Router restart, and `assistant install` for the assistants' rules (each reads them from its next `/clear`).
+
 ## 2026-12-22
 
 - **The assistants' rules no longer promise full sudo** (`own/rules-sudo-rights`). They said "passwordless sudo" on every machine, also on one where the bot's user may run only a few commands. Now they point to `sudo -n -l` and say not to work around what it leaves out. `assistant install` for the assistants' rules, no restart; each assistant reads them from its next `/clear`.

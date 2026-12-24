@@ -135,6 +135,24 @@ def job_answer(result, cost=0.02):
     return json.dumps({"result": result, "total_cost_usd": cost, "session_id": "s1"})
 
 
+@pytest.mark.parametrize("args, policy, allowed", [(("pair", "abc123"), "allowlist", ["5", "9"]),
+                                                   (("invite", "off"), "allowlist", ["9"])], ids=["pair", "invite"])
+def test_who_may_reach_the_bot_is_changed_under_the_routers_lock(home, args, policy, allowed):
+    access = home.channel / "access.json"
+    entry = {"senderId": "5", "chatId": "5", "expiresAt": int(time.time() + 600) * 1000}
+    access.write_text(json.dumps({"dmPolicy": "pairing", "allowFrom": [], "pending": {"abc123": entry}}))
+    with open(home.channel / "access.lock", "a") as lock:  # as the router holds it (lib/multiclaude/access.py)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run = home.run(*args, background=True)
+        time.sleep(1.5)
+        assert run.poll() is None  # it waits
+        access.write_text(json.dumps({"dmPolicy": "pairing", "allowFrom": ["9"], "pending": {"abc123": entry}}))
+    assert run.wait(30) == 0
+
+    kept = json.loads(access.read_text())
+    assert (kept["dmPolicy"], kept["allowFrom"]) == (policy, allowed)
+
+
 def test_notify_sends_to_the_owner_by_default(home):
     assert home.run("notify", "hello").returncode == 0
     assert home.sent() == ["hello"]

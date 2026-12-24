@@ -145,6 +145,8 @@ def borderless_panel_edge(lines):
 
 def approval_dialog(screen):
     """The approval dialog on screen, or None."""
+    if only_quoted(screen):
+        return None
     lines = without_side_panel(screen).splitlines()
     ask = max((i for i, line in enumerate(lines) if line.strip() == PROCEED), default=None)
     if ask is None:
@@ -168,6 +170,12 @@ def approval_dialog(screen):
             continue
         body.append(text.removeprefix("│").strip())
     return Dialog("\n".join(body), tuple(options), deny_in)
+
+
+def only_quoted(screen):
+    """Whether any dialog's words on screen are the conversation's, quoted or shown there: the message box is up,
+    and a dialog takes its place. A dialog's own option between two rules, the cursor on it, is no message box."""
+    return message_box_shown(screen) and not OPTION_RE.match(message_box_lines(screen)[0])
 
 
 def dialog_top(lines, ask):
@@ -208,6 +216,8 @@ STAY = "Stay on"
 
 def safeguard_dialog(screen):
     """The safeguards' model-switch question on screen, or None."""
+    if only_quoted(screen):
+        return None
     lines = without_side_panel(screen).splitlines()
     at = max((i for i, line in enumerate(lines) if SAFEGUARD in line), default=None)
     if at is None:

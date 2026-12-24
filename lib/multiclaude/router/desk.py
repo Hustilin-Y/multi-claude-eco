@@ -305,6 +305,11 @@ class Desk:
         return writer, dataclasses.replace(msg, via=via)
 
     def dispatch(self, user, msg, now, to=None):
+        """Carry out msg when it is one of the bot's commands, else deliver it. A forward holds someone else's
+        words, so it is never a command."""
+        if msg.forwarded_from:
+            self.deliver(user, msg, now, to)
+            return
         text = messages.in_latin_layout(msg.text.strip())
         waiting = user.pending_login  # read once: the login thread clears it when it ends
         redirect = messages.REDIRECT_RE.search(text) if waiting else None

@@ -10,7 +10,8 @@ The plugin owns the bot's getUpdates, so only it sees what Telegram sends. Seven
   in the front desk transcript and routes it.
 - replies: an inbound message that replies to another one carries reply_to_message_id, the
   replied-to message's text as reply_to_text (rich messages flattened to plain text), and
-  the part the person quoted, if any, as reply_quote.
+  the part the person quoted, if any, as reply_quote. A forwarded message that isn't the
+  sender's own carries whose words it holds as forwarded_from.
 - locations, only while the locations add-in is on: the plugin drops shared locations. This
   passes a location or place on as a message with its coordinates in meta (location_lat,
   location_lon, location_accuracy_m, location_live_period), and keeps the sender's latest
@@ -104,6 +105,20 @@ REPLY_META_PATCH = REPLY_META_ANCHOR + """        // multiclaude: replies. What 
             ?? (ctx.message.reply_to_message as any).rich_message ?? '').slice(0, 3000),
         } : {}),
         ...(ctx.message?.quote?.text ? { reply_quote: ctx.message.quote.text } : {}),
+        ...(multiclaudeForwardedFrom((ctx.message as any)?.forward_origin, from.id) ? {
+          forwarded_from: multiclaudeForwardedFrom((ctx.message as any)?.forward_origin, from.id),
+        } : {}),
+"""
+FORWARDED_FROM = """// multiclaude: replies. Whose words a forwarded message holds (router/updates.py says the same),
+// or undefined for one that isn't forwarded or is the sender's own.
+function multiclaudeForwardedFrom(origin: any, sender: any): string | undefined {
+  const user = origin?.sender_user
+  if (!origin || (user && user.id === sender)) return undefined
+  const chat = origin.sender_chat ?? origin.chat
+  return [user?.first_name, user?.last_name].filter(Boolean).join(' ')
+    || origin.sender_user_name || chat?.title || chat?.username || 'someone else'
+}
+
 """
 REPLY_HELPER_ANCHOR = """async function handleInbound(
 """
@@ -118,7 +133,7 @@ function multiclaudePlainText(v: any): string {
   return [...words, ...lines].filter(Boolean).join('\\n')
 }
 
-""" + REPLY_HELPER_ANCHOR
+""" + FORWARDED_FROM + REPLY_HELPER_ANCHOR
 LOCATION_HANDLERS_ANCHOR = """type AttachmentMeta = {
 """
 LOCATION_HANDLERS_PATCH = """// multiclaude: locations. A shared location or place reaches Claude like a message, with

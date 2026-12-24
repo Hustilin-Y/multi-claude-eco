@@ -77,6 +77,21 @@ def replied_to(message):
     return attrs
 
 
+def forwarded_from(message):
+    """Whose words a forwarded message holds, as {"forwarded_from": their name}; {} for one that isn't
+    forwarded, or is the sender's own."""
+    origin = message.get("forward_origin")
+    if not origin:
+        return {}
+    user = origin.get("sender_user") or {}
+    if user and user.get("id") == message["from"]["id"]:
+        return {}
+    chat = origin.get("sender_chat") or origin.get("chat") or {}
+    name = (" ".join(filter(None, [user.get("first_name"), user.get("last_name")]))
+            or origin.get("sender_user_name") or chat.get("title") or chat.get("username"))
+    return {"forwarded_from": name or "someone else"}
+
+
 def sender_attrs(chat, sender, when, message_id=None):
     attrs = {"chat_id": str(chat["id"])}
     if message_id is not None:
@@ -87,7 +102,7 @@ def sender_attrs(chat, sender, when, message_id=None):
 def inbound(message, text, attrs):
     """The Inbound for a message, with the text and attributes found for it (content, or an add-in)."""
     return made({**sender_attrs(message["chat"], message["from"], message.get("date") or 0, message.get("message_id")),
-                 **attrs, **replied_to(message)}, text)
+                 **attrs, **replied_to(message), **forwarded_from(message)}, text)
 
 
 def tap(query, now=None):
